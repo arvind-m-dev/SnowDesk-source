@@ -35,6 +35,7 @@ final class AmbientWeather: SceneEffect {
     let kind: WeatherKind
     private let root = SKNode()
     private var ps: [P] = []
+    private(set) var fallers = 0
     private var finishing = false
     private var fade: CGFloat = 0
     private var nextMeteor: TimeInterval = 0
@@ -104,9 +105,20 @@ final class AmbientWeather: SceneEffect {
 
         // Top up falling things.
         let want = finishing ? 0 : target(scene)
-        let fallers = ps.filter { !$0.isDroplet }.count
+        if !finishing && fallers > want {
+            for i in ps.indices.reversed() where !ps[i].isDroplet {
+                ps[i].node.removeFromParent()
+                ps.swapAt(i, ps.count - 1)
+                ps.removeLast()
+                fallers -= 1
+                if fallers <= want { break }
+            }
+        }
         if fallers < want {
-            for _ in 0..<min(want - fallers, 25) { spawn(in: scene, initial: t < 3 || fade < 0.5) }
+            for _ in 0..<min(want - fallers, 25) {
+                spawn(in: scene, initial: t < 3 || fade < 0.5)
+                fallers += 1
+            }
         }
 
         // Occasional events.
@@ -145,7 +157,7 @@ final class AmbientWeather: SceneEffect {
                     // Drops fall in front of windows; some hit a ledge they pass, the ground stops them all.
                     if ny <= s.top && (s.windowID == nil || Int.random(in: 0..<10) < 3) {
                         if Int.random(in: 0..<3) == 0 { splash(at: CGPoint(x: nx, y: s.top), ripple: s.windowID == nil) }
-                        if finishing || ps.count > want * 2 { remove = true } else { respawnTop(&p, w: w, h: h) }
+                        if finishing { remove = true } else { respawnTop(&p, w: w, h: h) }
                     } else if ny < -20 {
                         if finishing { remove = true } else { respawnTop(&p, w: w, h: h) }
                     } else {

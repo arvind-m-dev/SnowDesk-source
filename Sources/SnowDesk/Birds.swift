@@ -1,113 +1,5 @@
 import SpriteKit
-
-// MARK: - Bird drawings
-
-/// A small songbird (robin-like) with flapping wings. Faces right; flip with xScale.
-final class SongBird {
-    let node = SKNode()
-    private let wing = SKNode()
-    private let farWing = SKNode()
-    private let body = SKNode()
-    private let tail: SKNode
-
-    init(size s: CGFloat = 1) {
-        let palette: [(NSColor, NSColor)] = [
-            (rgb(0.42, 0.30, 0.22), rgb(0.93, 0.45, 0.18)),     // robin
-            (rgb(0.22, 0.32, 0.55), rgb(0.95, 0.85, 0.75)),     // bluebird
-            (rgb(0.35, 0.35, 0.36), rgb(0.85, 0.85, 0.82)),     // sparrow
-            (rgb(0.75, 0.12, 0.12), rgb(0.85, 0.2, 0.18)),      // cardinal
-            (rgb(0.95, 0.8, 0.15), rgb(0.98, 0.9, 0.35)),       // goldfinch
-            (rgb(0.18, 0.18, 0.2), rgb(0.95, 0.95, 0.95)),      // chickadee
-        ]
-        let kind = Int.random(in: 0..<palette.count)
-        let (back, breast) = palette[kind]
-        node.setScale(s)
-        node.addChild(body)
-        // Each part is drawn once per species and shared (see Bake).
-        let fw = Shape.ellipse(CGRect(x: -9, y: -2.5, width: 12, height: 5), fill: back.blended(withFraction: 0.4, of: .black))
-        farWing.addChild(Bake.sprite(fw, key: "bird\(kind)-farwing"))
-        farWing.position = CGPoint(x: 1, y: 7)
-        body.addChild(farWing)
-        tail = Bake.sprite(Shape.poly([CGPoint(x: -6, y: 3), CGPoint(x: -15, y: 7), CGPoint(x: -14, y: 2)], fill: back.blended(withFraction: 0.25, of: .black)),
-                           key: "bird\(kind)-tail")
-        body.addChild(tail)
-        let torso = SKNode()
-        torso.addChild(Shape.ellipse(CGRect(x: -8, y: -1, width: 16, height: 11), fill: back))
-        torso.addChild(Shape.ellipse(CGRect(x: -2, y: -1, width: 9, height: 8), fill: breast))
-        torso.addChild(Shape.ellipse(CGRect(x: 3, y: 5, width: 9, height: 8), fill: back))                 // head
-        torso.addChild(Shape.ellipse(CGRect(x: 8, y: 9, width: 2.2, height: 2.2), fill: rgb(0.05, 0.05, 0.05)))
-        torso.addChild(Shape.ellipse(CGRect(x: 8.6, y: 9.9, width: 0.8, height: 0.8), fill: .white))
-        torso.addChild(Shape.poly([CGPoint(x: 11.5, y: 8.5), CGPoint(x: 15.5, y: 8), CGPoint(x: 11.5, y: 6.8)], fill: rgb(0.95, 0.75, 0.2)))
-        for lx in [CGFloat(-1), 2] {
-            torso.addChild(Shape.line([CGPoint(x: lx, y: 0), CGPoint(x: lx, y: -4)], color: rgb(0.35, 0.25, 0.15), width: 1))
-        }
-        layerInOrder(torso)
-        body.addChild(Bake.sprite(torso, key: "bird\(kind)-body"))
-        let w = Bake.sprite(Shape.ellipse(CGRect(x: -9, y: -2.5, width: 12, height: 5), fill: back.blended(withFraction: 0.2, of: .black)),
-                            key: "bird\(kind)-wing")
-        wing.addChild(w)
-        wing.position = CGPoint(x: 1, y: 6)
-        body.addChild(wing)
-        layerInOrder(body)
-    }
-
-    /// Wing beat: phase in radians.
-    func flap(_ phase: CGFloat) {
-        let a = sin(phase)
-        wing.zRotation = a * 1.0 + 0.35
-        wing.yScale = 0.55 + 0.6 * abs(a)
-        farWing.zRotation = a * 0.8 + 0.5
-        farWing.isHidden = false
-    }
-
-    /// Wings held out, gliding.
-    func glide() { wing.zRotation = 0.25; wing.yScale = 1.1; farWing.zRotation = 0.4; farWing.isHidden = false }
-
-    /// Wings spread wide and tail fanned while braking to land.
-    func flare(_ phase: CGFloat) {
-        wing.zRotation = 0.9 + sin(phase) * 0.5
-        wing.yScale = 1.15
-        farWing.zRotation = 1.0 + sin(phase) * 0.4
-        tail.zRotation = 0.35
-    }
-
-    func fold() { wing.zRotation = 0; wing.yScale = 1; farWing.isHidden = true; tail.zRotation = 0 }
-
-    /// Little head-down peck.
-    func peck() {
-        body.run(.sequence([.rotate(toAngle: -0.35, duration: 0.07), .rotate(toAngle: 0, duration: 0.1),
-                            .rotate(toAngle: -0.3, duration: 0.07), .rotate(toAngle: 0, duration: 0.12)]))
-    }
-
-    func tailFlick() {
-        tail.run(.sequence([.rotate(toAngle: 0.45, duration: 0.06), .rotate(toAngle: 0, duration: 0.15)]))
-    }
-
-    /// Quick wing-shake, like settling its feathers.
-    func ruffle() {
-        wing.run(.sequence([.rotate(toAngle: 0.4, duration: 0.06), .rotate(toAngle: 0, duration: 0.06),
-                            .rotate(toAngle: 0.3, duration: 0.06), .rotate(toAngle: 0, duration: 0.08)]))
-    }
-}
-
-/// A far-away bird silhouette: two thin wings in a shallow "v".
-private final class FlockBird {
-    let node = SKNode()
-    private let left: SKNode
-    private let right: SKNode
-
-    init(size raw: CGFloat, color: NSColor) {
-        let size = raw.rounded()                    // whole sizes so the baked parts are shared
-        let k = "flock\(Int(size))"
-        left = Bake.sprite(Shape.line([.zero, CGPoint(x: -size, y: size * 0.15)], color: color, width: max(1.2, size * 0.16)), key: k + "L")
-        right = Bake.sprite(Shape.line([.zero, CGPoint(x: size, y: size * 0.15)], color: color, width: max(1.2, size * 0.16)), key: k + "R")
-        node.addChild(left)
-        node.addChild(right)
-        node.addChild(Bake.sprite(Shape.ellipse(CGRect(x: -size * 0.12, y: -size * 0.1, width: size * 0.24, height: size * 0.2), fill: color), key: k + "B"))
-    }
-
-    func wings(_ a: CGFloat) { left.zRotation = -a; right.zRotation = a }
-}
+import SceneKit
 
 /// Smooth random wandering: a few slow sine waves with random phases (cheap value noise).
 private struct Wander {
@@ -116,13 +8,51 @@ private struct Wander {
     func value(_ t: CGFloat) -> CGFloat { (sin(t * f[0] + p[0]) + 0.6 * sin(t * f[1] * 2.3 + p[1]) + 0.35 * sin(t * f[2] * 4.1 + p[2])) / 1.95 }
 }
 
+/// Exact time integration keeps the last few wingbeats stable at low frame rates.
+enum FlightMotion {
+    static func approach(_ p: inout CGPoint, _ v: inout CGVector, goal: CGPoint, dt: CGFloat) {
+        // Critically damped spring. Limit the incoming velocity so a dive
+        // cannot overshoot a stationary perch on either axis.
+        let rate: CGFloat = 7
+        let decay = exp(-rate*dt)
+        func axis(_ x: inout CGFloat, _ velocity: inout CGFloat, _ target: CGFloat) {
+            let gap = target-x
+            let incoming = min(max(velocity,min(0,rate*gap)),max(0,rate*gap))
+            let slope = incoming-rate*gap
+            x = target + (slope*dt-gap)*decay
+            velocity = (incoming-rate*slope*dt)*decay
+        }
+        axis(&p.x,&v.dx,goal.x)
+        axis(&p.y,&v.dy,goal.y)
+    }
+
+    static func steer(_ p: inout CGPoint, _ v: inout CGVector, toward target: CGVector,
+                      response: CGFloat, dt: CGFloat) {
+        let blend = 1-exp(-response*dt)
+        let dx = (target.dx-v.dx)*blend, dy = (target.dy-v.dy)*blend
+        p.x += target.dx*dt-dx/response
+        p.y += target.dy*dt-dy/response
+        v.dx += dx
+        v.dy += dy
+    }
+
+    struct Hop {
+        let start: CGFloat
+        let end: CGFloat
+        var elapsed: CGFloat = 0
+        var progress: CGFloat { min(1,elapsed/0.28) }
+        var x: CGFloat { start+(end-start)*progress }
+        var lift: CGFloat { 24*progress*(1-progress) }
+    }
+}
+
 // MARK: - Birds effect
 
 /// Flocks drifting across the sky and songbirds that fly in on curving paths, land on window tops
 /// (and on buttons, rows and dividers when Accessibility is allowed), hop about, and take off when you come near.
 final class BirdsEffect: SceneEffect, Finishable {
     private final class Member {
-        let bird: FlockBird
+        let bird: BirdRig
         var p: CGPoint
         var v: CGVector
         var phase = CGFloat.random(in: 0...6.28)
@@ -130,16 +60,17 @@ final class BirdsEffect: SceneEffect, Finishable {
         var gliding = false
         var switchAt: CGFloat = .random(in: 0.3...1.2)
         let slot: CGPoint
-        init(bird: FlockBird, p: CGPoint, v: CGVector, slot: CGPoint) { self.bird = bird; self.p = p; self.v = v; self.slot = slot }
+        init(bird: BirdRig, p: CGPoint, v: CGVector, slot: CGPoint) { self.bird = bird; self.p = p; self.v = v; self.slot = slot }
     }
     private final class Flock {
-        let root = SKNode()
+        let stage = WinterStage(side: 384)
         var members: [Member] = []
         var lead: CGPoint
         let dir: CGFloat
         let speed: CGFloat
         let wander = Wander()
         var t: CGFloat = 0
+        var poseAge: CGFloat = 0
         init(lead: CGPoint, dir: CGFloat, speed: CGFloat) { self.lead = lead; self.dir = dir; self.speed = speed }
     }
 
@@ -152,15 +83,20 @@ final class BirdsEffect: SceneEffect, Finishable {
         var waypoints: [CGPoint] = []
         var landing: Ledge?
         var perch: Perched?
-        var phase: CGFloat = 0
+        var phase = CGFloat.random(in: 0...6.28)
+        let tempo = CGFloat.random(in: 0.86...1.2)
         var flapping = true
         var cycleLeft: CGFloat = .random(in: 0.4...1.0)
         let maxSpeed = CGFloat.random(in: 170...260)
         let wander = Wander()
         var t: CGFloat = 0
+        weak var pursuing: Visitor?
+        var chaseUntil: TimeInterval = 0
         var stayUntil: TimeInterval = 0
         var nextAct: TimeInterval = 0
         var facing: CGFloat = 1
+        var lastPerchAction = -1
+        var hop: FlightMotion.Hop?
         init(bird: SongBird, p: CGPoint, v: CGVector) { self.bird = bird; self.p = p; self.v = v }
     }
 
@@ -169,6 +105,7 @@ final class BirdsEffect: SceneEffect, Finishable {
     private var visitors: [Visitor] = []
     private var nextFlock: TimeInterval = 0
     private var nextVisitor: TimeInterval = 0
+    private var nextChase: TimeInterval = 0
     private var finishing = false
     var isFinishing: Bool { finishing }
 
@@ -194,11 +131,20 @@ final class BirdsEffect: SceneEffect, Finishable {
             if nextVisitor == 0 { nextVisitor = t + .random(in: 2...6) }
             if t > nextVisitor {
                 nextVisitor = t + .random(in: 8...26)
-                if visitors.count < 6 { spawnVisitor(scene: scene, t: t) }
+                if visitors.count < WildlifeAmount.count(.birds, base:6) { spawnVisitor(scene: scene, t: t) }
             }
         }
-        flocks = flocks.filter { stepFlock($0, dt: dt, w: w, h: h) }
-        visitors = visitors.filter { step($0, dt: dt, t: t, scene: scene) }
+        flocks.removeAll { !stepFlock($0, dt: dt, w: w, h: h) }
+        if !finishing && visitors.count > 1 && t >= nextChase {
+            nextChase = t + .random(in:7...24)
+            if let leader = visitors.filter({ $0.mode == .flying && $0.pursuing == nil }).randomElement(),
+               let follower = visitors.filter({ $0 !== leader && $0.mode != .leaving }).randomElement() {
+                if follower.mode == .perched { takeOff(follower,leave:false,scene:scene) }
+                follower.pursuing = leader
+                follower.chaseUntil = t + .random(in:1.4...4.8)
+            }
+        }
+        visitors.removeAll { !step($0, dt: dt, t: t, scene: scene) }
         if finishing && flocks.isEmpty && visitors.isEmpty { root.removeFromParent(); return false }
         return true
     }
@@ -209,21 +155,27 @@ final class BirdsEffect: SceneEffect, Finishable {
         let dir: CGFloat = Bool.random() ? 1 : -1
         let size = CGFloat.random(in: 6...11)
         let f = Flock(lead: CGPoint(x: dir > 0 ? -120 : w + 120, y: .random(in: (h * 0.5)...(h * 0.88))), dir: dir, speed: .random(in: 70...130))
-        let color = rgb(0.12, 0.13, 0.17, 0.85)
-        for i in 0..<Int.random(in: 4...12) {
-            let row = CGFloat((i + 1) / 2), side: CGFloat = i % 2 == 0 ? 1 : -1
-            let slot = CGPoint(x: -dir * row * size * .random(in: 2.2...3.4), y: i == 0 ? 0 : side * row * size * .random(in: 1.1...2))
-            let b = FlockBird(size: size * .random(in: 0.85...1.15), color: color)
+        f.stage.world.opacity = 0.88
+        for i in 0..<WildlifeAmount.count(.birds,base:Int.random(in: 4...12)) {
+            let row = CGFloat(((i % 11) + 1) / 2), side: CGFloat = i % 2 == 0 ? 1 : -1
+            let slot = CGPoint(x: -dir * row * size * .random(in: 2.2...3.4), y: side * row * size * .random(in: 1.1...2) + CGFloat(i/11)*31)
+            let b = BirdRig(distant: true)
+            b.rig.root.simdScale = V3(repeating: Float(size) * .random(in: 0.029...0.045))
+            b.rig.root.simdEulerAngles.y = dir > 0 ? -0.54 : .pi + 0.54
             let m = Member(bird: b, p: CGPoint(x: f.lead.x + slot.x + .random(in: -20...20), y: f.lead.y + slot.y + .random(in: -20...20)),
                            v: CGVector(dx: dir * f.speed, dy: 0), slot: slot)
-            f.root.addChild(b.node)
+            f.stage.world.addChildNode(b.rig.root)
             f.members.append(m)
         }
-        root.addChild(f.root)
+        root.addChild(f.stage.anchor)
         flocks.append(f)
     }
 
-    private func stepFlock(_ f: Flock, dt: CGFloat, w: CGFloat, h: CGFloat) -> Bool {
+    private func stepFlock(_ f: Flock, dt delta: CGFloat, w: CGFloat, h: CGFloat) -> Bool {
+        // Keep steering responsive while limiting the cost of distant skeletons.
+        let dt = delta
+        f.poseAge += dt
+        let pose = f.poseAge >= 1.0/15-0.001
         f.t += dt
         // The leader drifts along a wandering line: gentle climbs, dips and speed changes.
         let sp = f.speed * (1 + 0.25 * f.wander.value(f.t * 0.7))
@@ -232,6 +184,9 @@ final class BirdsEffect: SceneEffect, Finishable {
         f.lead.y = min(max(f.lead.y, h * 0.4), h * 0.92)
         let center = f.members.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.p.x, y: $0.y + $1.p.y) }
         let n = CGFloat(max(1, f.members.count))
+        let origin = CGPoint(x: center.x/n, y: center.y/n)
+        f.stage.anchor.position = origin
+        let drag = exp(-0.9*dt)
         for m in f.members {
             // Stretchy slots: the formation breathes and reshapes.
             let breathe = 1 + 0.25 * sin(f.t * 0.6 + m.slot.y * 0.1)
@@ -242,27 +197,44 @@ final class BirdsEffect: SceneEffect, Finishable {
                 let dx = m.p.x - o.p.x, dy = m.p.y - o.p.y, d2 = dx * dx + dy * dy
                 if d2 < 220 && d2 > 0.01 { ax += dx / d2 * 900; ay += dy / d2 * 900 }
             }
-            ax += .random(in: -40...40); ay += .random(in: -40...40)
+            ax += 24*sin(f.t*3+m.slot.x); ay += 24*cos(f.t*4+m.slot.y)
             m.v.dx += ax * dt; m.v.dy += ay * dt
-            m.v.dx *= (1 - 0.9 * dt); m.v.dy *= (1 - 0.9 * dt)
+            m.v.dx *= drag; m.v.dy *= drag
             m.p.x += m.v.dx * dt; m.p.y += m.v.dy * dt
-            m.bird.node.position = m.p
+            m.bird.rig.root.simdPosition = V3(Float(m.p.x-origin.x),Float(m.p.y-origin.y),0)
             // Flap a while, glide a while; flap harder when climbing.
             m.switchAt -= dt
             if m.switchAt <= 0 {
                 m.gliding.toggle()
                 m.switchAt = m.gliding ? .random(in: 0.3...1.1) : .random(in: 0.5...1.6)
             }
-            if m.gliding && m.v.dy < 25 {
-                m.bird.wings(0.12)
-            } else {
-                m.phase += dt * m.rate * (m.v.dy > 20 ? 1.3 : 1)
-                m.bird.wings(sin(m.phase) * 0.6)
+            let glide = m.gliding && m.v.dy < 25
+            if !glide { m.phase += dt * m.rate * (m.v.dy > 20 ? 1.3 : 1) }
+            if pose {
+                m.bird.pose(dt:Float(f.poseAge),time:Float(f.t),beat:glide ? 0.1 : Float(sin(m.phase)),
+                            spread:1,roll:Float(max(-0.4,min(0.4,m.v.dy/90))))
             }
         }
+        if pose { f.poseAge = 0 }
         let gone = f.dir > 0 ? f.members.allSatisfy { $0.p.x > w + 60 } : f.members.allSatisfy { $0.p.x < -60 }
-        if gone { f.root.removeFromParent() }
+        if gone { f.stage.anchor.removeFromParent() } else { f.stage.display(dt:dt,fps:30) }
         return !gone
+    }
+
+    /// A cat tracks the same visitor throughout its approach. The bird springs
+    /// away before contact and can find another perch.
+    func quarry(near origin: CGPoint) -> SKNode? {
+        guard !finishing else { return nil }
+        return visitors.filter { $0.mode != .leaving && !$0.bird.node.isHidden }
+            .map { $0.bird.node }.min {
+                hypot($0.position.x-origin.x,$0.position.y-origin.y) < hypot($1.position.x-origin.x,$1.position.y-origin.y)
+            }
+    }
+
+    func scatter(_ node: SKNode, in scene: SnowScene) {
+        if let v = visitors.first(where:{ $0.bird.node === node }) {
+            takeOff(v, leave: false, scene: scene)
+        }
     }
 
     // MARK: Songbirds
@@ -297,8 +269,13 @@ final class BirdsEffect: SceneEffect, Finishable {
             want = CGVector(dx: want.dx * cos(a) - want.dy * sin(a), dy: want.dx * sin(a) + want.dy * cos(a))
         }
         let k: CGFloat = arriving && dist < 140 ? 6 : 2.4
-        v.v.dx += (want.dx - v.v.dx) * min(1, k * dt)
-        v.v.dy += (want.dy - v.v.dy) * min(1, k * dt)
+        v.bird.bank((want.dx-v.v.dx)*v.facing/330)
+        let final = arriving && dist < 56
+        if final {
+            FlightMotion.approach(&v.p,&v.v,goal:goal,dt:dt)
+        } else {
+            FlightMotion.steer(&v.p,&v.v,toward:want,response:k,dt:dt)
+        }
         // Flap-glide rhythm (gliding sinks a little).
         v.cycleLeft -= dt
         if v.cycleLeft <= 0 {
@@ -307,28 +284,37 @@ final class BirdsEffect: SceneEffect, Finishable {
         }
         let near = arriving && dist < 90
         if near {
-            v.phase += dt * 30
+            v.phase += min(2.1,dt * 30 * v.tempo)
             v.bird.flare(v.phase)
         } else if v.flapping || v.v.dy > 40 {
-            v.phase += dt * 24
+            v.phase += min(2.1,dt * 24 * v.tempo)
             v.bird.flap(v.phase)
         } else {
             v.v.dy -= 35 * dt
             v.bird.glide()
         }
-        v.p.x += v.v.dx * dt
-        v.p.y += v.v.dy * dt + (v.flapping ? sin(v.phase) * 0.35 : 0)
+        if !near && v.flapping { v.p.y += sin(v.phase)*12*dt }
         // Face the way it's going (with a little hysteresis), tilt with climb/dive.
         if abs(v.v.dx) > 12 { v.facing = v.v.dx > 0 ? 1 : -1 }
         let n = v.bird.node
         n.position = v.p
         n.xScale = v.facing * abs(n.xScale)
-        n.zRotation = max(-0.45, min(0.45, atan2(v.v.dy, abs(v.v.dx)) * 0.6)) * v.facing * (near ? -0.5 : 1)
-        return dist
+        let pitch = max(-0.45, min(0.45, atan2(v.v.dy, abs(v.v.dx)) * 0.6)) * v.facing * (near ? -0.5 : 1)
+        n.zRotation += (pitch*min(1,dist/24)-n.zRotation)*(1-exp(-12*dt))
+        return hypot(goal.x-v.p.x,goal.y-v.p.y)
     }
 
     private func step(_ v: Visitor, dt: CGFloat, t: TimeInterval, scene: SnowScene) -> Bool {
         let n = v.bird.node
+        defer { v.bird.animate(dt) }
+        if let leader = v.pursuing {
+            if t < v.chaseUntil && leader.mode == .flying && v.mode == .flying {
+                let goal = CGPoint(x:leader.p.x-leader.facing*36,y:leader.p.y+18*sin(t*4))
+                _ = fly(v,toward:goal,arriving:false,dt:dt)
+                return true
+            }
+            v.pursuing = nil
+        }
         switch v.mode {
         case .flying, .landing:
             guard let l = v.landing, let target = scene.point(of: l) else {
@@ -336,11 +322,11 @@ final class BirdsEffect: SceneEffect, Finishable {
                 if !finishing, let l = scene.randomLedge(hang: false) { v.landing = l } else { takeOff(v, leave: true, scene: scene) }
                 return true
             }
-            let goal = v.waypoints.first ?? CGPoint(x: target.x, y: target.y + 4)
+            let goal = v.waypoints.first ?? CGPoint(x: target.x, y: target.y + v.bird.footOffset)
             let dist = fly(v, toward: goal, arriving: v.waypoints.isEmpty, dt: dt)
             if !v.waypoints.isEmpty {
                 if dist < 60 { v.waypoints.removeFirst() }
-            } else if dist < 3.5 {
+            } else if dist < 0.9 {
                 land(v, on: l, at: target, scene: scene, t: t)
             }
         case .perched:
@@ -351,13 +337,16 @@ final class BirdsEffect: SceneEffect, Finishable {
                 takeOff(v, leave: near ? Bool.random() : Int.random(in: 0..<3) == 0, scene: scene)
                 return true
             }
-            if t > v.nextAct, var l = v.landing {
+            guard var l = v.landing else { return true }
+            if t > v.nextAct && v.hop == nil {
                 v.nextAct = t + .random(in: 0.6...2.8)
-                switch Int.random(in: 0..<10) {
-                case 0...2: v.bird.peck()
-                case 3: v.bird.tailFlick()
-                case 4: v.bird.ruffle()
-                case 5, 6:                                   // turn around
+                let action = [0,0,0,1,2,3,3,4,4,4].filter { $0 != v.lastPerchAction }.randomElement()!
+                v.lastPerchAction = action
+                switch action {
+                case 0: v.bird.peck()
+                case 1: v.bird.tailFlick()
+                case 2: v.bird.ruffle()
+                case 3:                                      // turn around
                     v.facing *= -1
                     n.xScale = v.facing * abs(n.xScale)
                 default:                                     // hop along the ledge
@@ -365,17 +354,29 @@ final class BirdsEffect: SceneEffect, Finishable {
                     let nx = min(max(l.localX + dx, l.minLocalX), l.maxLocalX)
                     v.facing = nx >= l.localX ? 1 : -1
                     n.xScale = v.facing * abs(n.xScale)
-                    l.localX = nx
-                    v.landing = l
-                    p.localX = nx
-                    n.run(.sequence([.moveBy(x: 0, y: 5, duration: 0.07), .moveBy(x: 0, y: -5, duration: 0.07)]))
-                }
-                if let pt = scene.point(of: l), let wid = l.windowID, let w = scene.visibleWindows.first(where: { $0.id == wid }) {
-                    p.yOffset = pt.y + 4 - w.rect.maxY
-                } else if let pt = scene.point(of: l), l.windowID == nil {
-                    p.yOffset = pt.y + 4
+                    if abs(nx-l.localX) > 1 {
+                        v.hop = FlightMotion.Hop(start:l.localX,end:nx)
+                    }
                 }
             }
+            // Keep the hop in ledge coordinates. An SKAction would fight
+            // SnowScene's window tracking and snap sideways on the first tick.
+            var lift: CGFloat = 0
+            if var hop = v.hop {
+                hop.elapsed += dt
+                l.localX = hop.x
+                v.landing = l
+                lift = hop.lift
+                v.hop = hop.progress < 1 ? hop : nil
+            }
+            guard let point = scene.point(of:l) else {
+                takeOff(v,leave:false,scene:scene)
+                return true
+            }
+            let y = point.y + v.bird.footOffset + lift
+            p.localX = l.localX
+            p.yOffset = y - (l.windowID.flatMap { scene.windows[$0]?.rect.maxY } ?? 0)
+            n.position = CGPoint(x:point.x,y:y)
         case .leaving:
             let w = scene.size.width, h = scene.size.height
             let goal = v.waypoints.first ?? CGPoint(x: v.facing > 0 ? w + 80 : -80, y: h + 40)
@@ -394,7 +395,7 @@ final class BirdsEffect: SceneEffect, Finishable {
         v.bird.fold()
         n.zRotation = 0
         let yOff: CGFloat
-        if let wid = l.windowID, let w = scene.visibleWindows.first(where: { $0.id == wid }) { yOff = target.y + 4 - w.rect.maxY } else { yOff = target.y + 4 }
+        if let wid = l.windowID, let w = scene.visibleWindows.first(where: { $0.id == wid }) { yOff = target.y + v.bird.footOffset - w.rect.maxY } else { yOff = target.y + v.bird.footOffset }
         let p = Perched(node: n, windowID: l.windowID, localX: l.localX, yOffset: yOff)
         p.draggable = false
         p.onDislodge = { [weak self, weak v, weak scene] in if let v { self?.takeOff(v, leave: true, scene: scene) } }
@@ -410,11 +411,15 @@ final class BirdsEffect: SceneEffect, Finishable {
     /// Off the perch: either to another ledge (a short hop-flight) or away off screen.
     private func takeOff(_ v: Visitor, leave: Bool, scene: SnowScene?) {
         if case .leaving = v.mode { return }
+        v.pursuing = nil
         if let p = v.perch { scene?.unperch(p) }
         v.perch = nil
+        v.hop = nil
         let n = v.bird.node
         n.isHidden = false
         n.removeAllActions()
+        n.yScale = v.bird.scale
+        n.xScale = v.facing * v.bird.scale
         v.p = n.position
         v.v = CGVector(dx: v.facing * .random(in: 60...120), dy: .random(in: 120...200))   // spring up
         v.flapping = true
@@ -469,7 +474,7 @@ final class ButterfliesEffect: SceneEffect, Finishable {
         root.zPosition = 92
         scene.addChild(root)
         let colors = [rgb(0.98, 0.65, 0.15), rgb(0.35, 0.6, 1), rgb(1, 0.95, 0.4), rgb(0.95, 0.45, 0.75), rgb(1, 1, 1)]
-        for _ in 0..<Int.random(in: 4...7) {
+        for _ in 0..<WildlifeAmount.count(.butterflies,base:Int.random(in: 4...7)) {
             let ci = Int.random(in: 0..<colors.count)
             let f = Fly(color: colors[ci], key: ci)
             f.node.position = CGPoint(x: .random(in: 0...scene.size.width), y: .random(in: 40...(scene.size.height * 0.5)))
@@ -493,8 +498,8 @@ final class ButterfliesEffect: SceneEffect, Finishable {
             let beat = abs(sin(tf * 14 + f.phase))
             f.left.xScale = 0.25 + beat * 0.75
             f.right.xScale = 0.25 + beat * 0.75
-            f.vel.dx += .random(in: -90...90) * dt + sin(tf * 0.5 + f.phase) * 10 * dt
-            f.vel.dy += .random(in: -90...90) * dt
+            f.vel.dx += 55*cos(tf*3+f.phase) * dt + sin(tf * 0.5 + f.phase) * 10 * dt
+            f.vel.dy += 55*sin(tf*3.4+f.phase) * dt
             let p = f.node.position
             if scene.cursorInside {
                 let dx = p.x - scene.cursor.x, dy = p.y - scene.cursor.y, d = max(1, hypot(dx, dy))
@@ -506,7 +511,7 @@ final class ButterfliesEffect: SceneEffect, Finishable {
             if p.x > w - 20 { f.vel.dx -= 30 * dt }
             let sp = hypot(f.vel.dx, f.vel.dy)
             if sp > 70 { f.vel.dx *= 70 / sp; f.vel.dy *= 70 / sp }
-            f.node.position = CGPoint(x: p.x + f.vel.dx * dt, y: p.y + f.vel.dy * dt + sin(tf * 6 + f.phase) * 0.5)
+            f.node.position = CGPoint(x: p.x + f.vel.dx * dt, y: p.y + f.vel.dy * dt + sin(tf * 6 + f.phase) * 15 * dt)
             f.node.zRotation = -f.vel.dx / 250
         }
         return true

@@ -6,24 +6,38 @@ import SpriteKit
 final class DesktopDecor {
     private var window: NSWindow?
     private var scene: DecorScene?
+    private var generation = UUID()
+    var onFireChange: (() -> Void)?
 
     /// Scene x of the fire on the main screen (for melting snow), when it's lit.
     var fireX: CGFloat? { scene?.fireX }
+    var treeTargets: [CGPoint] { scene?.treeTargets ?? [] }
 
     /// trees: 0 off, 1 a few, 2 a small forest along the bottom.
     func apply(fire: Bool, trees: Int, river: Bool = false, season: Season = .winter) {
+        let request = UUID()
+        generation = request
         if !fire && trees == 0 && !river {
             Retire.window(window)
             window = nil
             scene = nil
             Sound.shared.stopCrackle()
+            onFireChange?()
             return
         }
         if window == nil { show() }
-        scene?.season = season
-        scene?.setRiver(river)
-        scene?.setFire(fire)
-        scene?.setTrees(trees)
+        var jobs = Models3D.preparations(fire: fire, trees: trees > 0, season: season)
+        func prepare() {
+            guard generation == request else { return }
+            if !jobs.isEmpty {
+                jobs.removeFirst()()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { prepare() }
+                return
+            }
+            scene?.configure(season: season, river: river, fire: fire, trees: trees)
+            onFireChange?()
+        }
+        if jobs.isEmpty { prepare() } else { DispatchQueue.main.async { prepare() } }
         // Flames and flowing water need a smooth frame rate; twinkling trees are fine at a low rate (saves CPU).
         (window?.contentView as? SKView)?.preferredFramesPerSecond = fire || river ? 30 : 8
     }
@@ -75,15 +89,22 @@ final class DesktopDecor {
 final class DecorScene: SKScene {
     private var fireNode: SKNode?
     private var treesNode: SKNode?
+    private(set) var treeTargets: [CGPoint] = []
     private var treeStyle = 0
     private(set) var fireX: CGFloat?
     private var builtSeason: Season?
-    var season: Season = .winter {
-        didSet {
-            guard season != oldValue else { return }
-            if treesNode != nil { let st = treeStyle; setTrees(0); setTrees(st) }
-            if riverNode != nil { setRiver(false); setRiver(true) }
+    private var season: Season = .winter
+
+    func configure(season: Season, river: Bool, fire: Bool, trees: Int) {
+        let changed = self.season != season
+        if changed || river != (riverNode != nil) || fire != (fireNode != nil) {
+            setTrees(0)
         }
+        self.season = season
+        if changed { setRiver(false) }
+        setRiver(river)
+        setFire(fire)
+        setTrees(trees)
     }
 
     // MARK: River (along the very bottom; trees step back behind it)
@@ -271,6 +292,7 @@ final class DecorScene: SKScene {
         guard style != treeStyle || (style > 0) != (treesNode != nil) || builtSeason != season else { return }
         treesNode?.removeFromParent()
         treesNode = nil
+        treeTargets.removeAll(keepingCapacity: true)
         treeStyle = style
         builtSeason = season
         guard style > 0 else { return }
@@ -305,6 +327,7 @@ final class DecorScene: SKScene {
     }
 
     private func tree(_ variant: Int, height h: CGFloat, at x: CGFloat, y: CGFloat, tint: CGFloat, z: CGFloat, into root: SKNode, lights: SKNode) {
+        if tint < 0.3 { treeTargets.append(CGPoint(x: x, y: y+h*0.79)) }
         let winter = season == .winter
         // Outside winter, about half the trees are leafy ones dressed for the season.
         let leafy = !winter && variant != 1 && Int.random(in: 0..<2) == 0

@@ -27,6 +27,7 @@ struct Particle {
     var iy: CGFloat = 0      // (downward positive, like vy)
     var skip: Pile? = nil    // snow knocked off a pile falls past it instead of landing straight back
     var bounces = 0
+    var snowAmount: CGFloat = 2.2
 }
 
 enum Landing {
@@ -77,12 +78,21 @@ struct Surface {
 
 final class SnowScene: SKScene {
     let screenFrame: CGRect          // in global Cocoa coordinates
+    lazy var animalStage = AnimalStage(size:size)
+    let playBall = PlayBall()
+    let visitors = CatVisitors()
+    var safeTop: CGFloat = 0
+    var treeTargets: [CGPoint] = []
+    private let controls = ControlSurfaces()
+    var individualTabs: Set<CGWindowID> { controls.individualTabs }
+    private var heldPet: DesktopPet?
     let isPrimary: Bool
 
     init(screenFrame: CGRect, isPrimary: Bool) {
         self.screenFrame = screenFrame
         self.isPrimary = isPrimary
         super.init(size: screenFrame.size)
+        ground = Pile(width: screenFrame.width, maxHeight: 34)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -110,12 +120,16 @@ final class SnowScene: SKScene {
     var now: TimeInterval { lastTime }
     private var lastTime: TimeInterval = 0
     private var lastPoll: TimeInterval = 0
+    private var idlePolls = 0
+    private var nextPileDraw: TimeInterval = 0
     var pollInterval: TimeInterval = Performance.current.poll
-    private var texture: SKTexture!
+    private static let crystal = makeFlakeTexture()
     private let maxChunks = 1600
     private var filledOnce = false
 
     // Cursor
+    var cursorPlayEnabled = UserDefaults.standard.object(forKey:"catCursorPlay") as? Bool ?? true
+    weak var cursorFollower: CatTraversal?
     private(set) var cursor = CGPoint(x: -9999, y: -9999)
     private(set) var cursorVel = CGVector.zero
     private(set) var cursorSpeed: CGFloat = 0
@@ -130,9 +144,8 @@ final class SnowScene: SKScene {
 
     override func didMove(to view: SKView) {
         backgroundColor = .clear
+        animalStage.attach(to:view)
         scaleMode = .resizeFill
-        texture = SnowScene.makeFlakeTexture()
-        ground = Pile(width: size.width, maxHeight: 34)
         ground.node.zPosition = 50
         addChild(ground.node)
         add(SnowmanSystem())
@@ -140,6 +153,19 @@ final class SnowScene: SKScene {
     }
 
     // MARK: - Effects
+
+    /// Keep 3D animal gravity and turn interpolation stable when a frame is late.
+    /// Only the final pose is drawn. Other effects own their own time integration.
+    func advanceEffect(_ effect: SceneEffect, dt: CGFloat, time: TimeInterval) -> Bool {
+        guard effect is Pet3D, dt > 1.0/60 else { return effect.update(dt:dt,t:time,in:self) }
+        let count = min(12,Int(ceil(dt*60)))
+        let step = dt/CGFloat(count)
+        for index in 0..<count {
+            let t = time-Double(count-1-index)*step
+            if !effect.update(dt:step,t:t,in:self) { return false }
+        }
+        return true
+    }
 
     func add(_ effect: SceneEffect) { effects.append(effect) }
     func remove(where pred: (SceneEffect) -> Bool) { effects.removeAll(where: pred) }
@@ -172,7 +198,18 @@ final class SnowScene: SKScene {
         positionPerched(p)
     }
 
-    func unperch(_ p: Perched) { perched.removeAll { $0 === p } }
+    func unperch(_ p: Perched) {
+        if grabbed === p { cancelGrab() }
+        perched.removeAll { $0 === p }
+    }
+
+    func cancelGrab() {
+        heldPet?.release(in:self)
+        heldPet = nil
+        grabbed?.held = false
+        grabbed = nil
+        view?.window?.ignoresMouseEvents = true
+    }
 
     private func positionPerched(_ p: Perched) {
         if p.held { return }
@@ -190,7 +227,7 @@ final class SnowScene: SKScene {
     func surface(under x: CGFloat, atOrBelow y: CGFloat, ignoring: CGWindowID? = nil) -> Surface {
         let gc = ground.column(forLocalX: min(max(x, 0), size.width - 1)) ?? 0
         var best = Surface(windowID: nil, ledgeX: 0, baseY: 0, top: ground.height(at: gc))
-        for s in windows.values where s.visible && s.id != ignoring {
+        for s in candidates(at: x) where s.id != ignoring {
             let r = s.rect
             guard x >= r.minX, x < r.maxX, let c = s.pile.column(forLocalX: x - r.minX), s.pile.exposed[c] else { continue }
             let top = r.maxY + s.pile.height(at: c)
@@ -201,7 +238,26 @@ final class SnowScene: SKScene {
         return best
     }
 
-    var visibleWindows: [WinState] { windows.values.filter { $0.visible } }
+    private(set) var visibleWindows: [WinState] = []
+    private(set) var windowOrder: [VisibleWindow] = []
+    private var buckets: [[WinState]] = []
+    private let bucketWidth: CGFloat = 96
+
+    private func candidates(at x: CGFloat) -> [WinState] {
+        guard x >= 0, x < size.width else { return [] }
+        let index = Int(x / bucketWidth)
+        return index < buckets.count ? buckets[index] : []
+    }
+
+    private func indexWindows() {
+        visibleWindows = windowOrder.compactMap { windows[$0.id] }
+        buckets = Array(repeating: [], count: max(1, Int(ceil(size.width / bucketWidth))))
+        for state in visibleWindows {
+            let lo = max(0, Int(state.rect.minX / bucketWidth))
+            let hi = min(buckets.count - 1, Int(state.rect.maxX / bucketWidth))
+            if lo <= hi { for i in lo...hi { buckets[i].append(state) } }
+        }
+    }
 
     // MARK: - Public controls
 
@@ -215,22 +271,37 @@ final class SnowScene: SKScene {
     // MARK: - Frame loop
 
     override func update(_ currentTime: TimeInterval) {
-        let dt = CGFloat(lastTime == 0 ? 0 : min(currentTime - lastTime, 1.0 / 20))
+        let dt = CGFloat(lastTime == 0 ? 0 : min(max(0,currentTime - lastTime), 1.0 / 5))
         lastTime = currentTime
 
-        if currentTime - lastPoll >= pollInterval {
+        // Moving windows and pointer drags keep the responsive poll interval.
+        let quiet = idlePolls >= 6 && cursorSpeed < 15 && NSEvent.pressedMouseButtons == 0
+        if currentTime - lastPoll >= (quiet ? max(0.22,pollInterval) : pollInterval) {
+            let previous = windowOrder
             poll(currentTime)
+            idlePolls = previous == windowOrder ? min(6,idlePolls+1) : 0
             lastPoll = currentTime
         }
-        updateCursor(dt: dt, t: currentTime)
+        updateCursor(global:NSEvent.mouseLocation, dt:dt, t:currentTime)
         if cursorInside && cursorSpeed > 60 && !optionHeld { carvePiles() }
         for p in perched { positionPerched(p) }
         updateGrab(dt: dt)
+        if isPrimary {
+            visitors.tick(dt,in:self)
+            if visitors.kind == nil { playBall.tick(dt,in:self) }
+        }
         // Effects may add new effects while updating (Santa drops a present, bury calls the plough): keep those.
-        let running = effects
-        effects = []
-        let kept = running.filter { $0.update(dt: dt, t: currentTime, in: self) }
-        effects = kept + effects
+        let initialCount = effects.count
+        var write = 0
+        for i in 0..<initialCount {
+            let effect = effects[i]
+            if advanceEffect(effect,dt:dt,time:currentTime) {
+                if i != write { effects[write] = effect }
+                write += 1
+            }
+        }
+        animalStage.refresh(dt:dt)
+        if write < initialCount { effects.removeSubrange(write..<initialCount) }
         if isPrimary && enabled && Settings.shared.santaVisits {
             if nextSanta == 0 { nextSanta = currentTime + .random(in: 1200...2400) }
             if currentTime > nextSanta {
@@ -247,14 +318,32 @@ final class SnowScene: SKScene {
             ground.melt(by: melt)
             for s in windows.values { s.pile.melt(by: melt) }
         }
-        ground.rebuildPathIfNeeded()
-        for s in windows.values where s.visible { s.pile.rebuildPathIfNeeded() }
+        // Batch small deposits. Physics and dislodging still run every tick.
+        if currentTime >= nextPileDraw {
+            nextPileDraw = currentTime + 0.125
+            ground.rebuildPathIfNeeded()
+            for s in visibleWindows { s.pile.rebuildPathIfNeeded() }
+        }
     }
 
     // MARK: - Windows
 
     private func poll(_ t: TimeInterval) {
-        let snap = WindowTracker.snapshot().map { VisibleWindow(id: $0.id, rect: $0.rect.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)) }
+        var snapshot = WindowTracker.snapshot(interval: pollInterval)
+        snapshot = controls.merge(snapshot, frame:screenFrame, time:t, cats:isPrimary && effects.contains { $0 is CatTraversal },safeTop:safeTop)
+        if let dock = DesktopSurfaces.dock(on: screenFrame) { snapshot.insert(dock, at: 0) }
+        if let tab = effect(of:PlayTab.self), !tab.closed {
+            let frame = tab.rect.offsetBy(dx:screenFrame.minX,dy:screenFrame.minY)
+            snapshot.insert(VisibleWindow(id:PlayTab.id,rect:frame),at:0)
+        }
+        updateWindows(snapshot, at: t)
+    }
+
+    func updateWindows(_ snapshot: [VisibleWindow], at t: TimeInterval) {
+        let order = snapshot.filter { $0.rect.intersects(screenFrame) }
+        let changed = order != windowOrder
+        windowOrder = order
+        let snap = order.map { VisibleWindow(id: $0.id, rect: $0.rect.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)) }
         var seen = Set<CGWindowID>()
 
         for (idx, w) in snap.enumerated() {
@@ -269,7 +358,7 @@ final class SnowScene: SKScene {
                 }
                 let old = state.rect
                 if old != w.rect {
-                    if abs(old.width - w.rect.width) > 1 {
+                    if old.width != w.rect.width {
                         state.pile.resize(to: w.rect.width)
                     }
                     state.history.append((t, w.rect.minX, w.rect.maxY))
@@ -293,11 +382,12 @@ final class SnowScene: SKScene {
             state.lastSeen = t
             state.pile.node.position = CGPoint(x: w.rect.minX, y: w.rect.maxY)
             state.pile.node.zPosition = 10 + CGFloat(snap.count - idx) * 0.01
-            updateExposure(state, front: snap[0..<idx])
+            if changed { updateExposure(state, front: snap[0..<idx]) }
         }
 
         for (id, state) in windows where !seen.contains(id) {
             if state.visible {
+                drop(state,velocity:.zero)
                 state.visible = false
                 state.pile.node.isHidden = true
             }
@@ -308,7 +398,8 @@ final class SnowScene: SKScene {
             }
         }
 
-        for state in windows.values where state.visible {
+        if changed { indexWindows() }
+        for state in visibleWindows where state.pile.hasSnow {
             for lx in state.pile.settle(spillsAtEdges: true) {
                 let p = CGPoint(x: state.rect.minX + lx + (lx == 0 ? -2 : 2), y: state.rect.maxY + 2)
                 spawnChunk(at: p, vx: lx == 0 ? -25 : 25)
@@ -332,13 +423,20 @@ final class SnowScene: SKScene {
         let r = state.rect
         let top = r.maxY
         let pile = state.pile
-        let blockers = front.map(\.rect).filter {
+        // Sweep blocker intervals once from left to right with the pile columns.
+        let blockers = front.lazy.map(\.rect).filter {
             $0.minY < top + 2 && $0.maxY > top - 2 && $0.maxX > r.minX && $0.minX < r.maxX
-        }
+        }.sorted { $0.minX < $1.minX }
+        var next = 0
+        var coveredThrough = -CGFloat.infinity
         let offScreen = top > size.height - 2 || top < 1      // e.g. a window on a display below this one
         for c in 0..<pile.count {
-            let x = r.minX + (CGFloat(c) + 0.5) * Pile.colW
-            let covered = offScreen || x < 0 || x > size.width || blockers.contains { x >= $0.minX && x <= $0.maxX }
+            let x = r.minX + pile.center(c)
+            while next < blockers.count && blockers[next].minX <= x {
+                coveredThrough = max(coveredThrough, blockers[next].maxX)
+                next += 1
+            }
+            let covered = offScreen || x < 0 || x >= size.width || x <= coveredThrough
             let open = !covered
             if pile.exposed[c] != open {
                 pile.exposed[c] = open
@@ -370,15 +468,27 @@ final class SnowScene: SKScene {
         for p in perched where p.windowID == state.id { p.onDislodge?() }
         let r = state.rect
         let samples = state.pile.takeAll()
-        var i = 0
-        for s in samples {
-            i += 1
-            if i % 2 == 0 { continue }
-            let n = min(4, Int(s.h / 4) + 1)
-            for _ in 0..<n {
-                let p = CGPoint(x: r.minX + s.x + .random(in: -2...2), y: r.maxY + .random(in: 0...s.h))
-                spawnChunk(at: p, vx: velocity.dx * 0.15 + .random(in: -40...40), skip: state.pile)
+        // Release the entire ledge in one frame. Coalesce adjacent columns if the
+        // particle budget is tight, keeping their combined height for deposition.
+        let slots = maxChunks-chunks.count
+        guard !samples.isEmpty else { return }
+        if slots == 0 {
+            for sample in samples {
+                if let c = ground.column(forLocalX:r.minX+sample.x) {
+                    ground.deposit(column:c,amount:sample.h*0.35)
+                }
             }
+            return
+        }
+        let group = max(1,(samples.count+slots-1)/slots)
+        for start in stride(from:0,to:samples.count,by:group) {
+            let block = samples[start..<min(start+group,samples.count)]
+            let amount = block.reduce(CGFloat.zero) { $0+$1.h }
+            let sample = samples[start+block.count/2]
+            let p = CGPoint(x:r.minX+sample.x,y:r.maxY+sample.h*0.48)
+            spawnChunk(at:p,vx:velocity.dx*0.15 + .random(in:-16...16),vy:.random(in:12...42),skip:state.pile)
+            chunks[chunks.count-1].snowAmount = amount
+            chunks.last?.node.size = CGSize(width:min(18,CGFloat(block.count)*3+2),height:max(3,sample.h))
         }
     }
 
@@ -400,7 +510,7 @@ final class SnowScene: SKScene {
     func makeFlake(y: CGFloat) -> Particle {
         let s = CGFloat.random(in: 0...1)
         let size = 2 + s * s * 5            // mostly small flakes, a few big ones
-        let node = SKSpriteNode(texture: texture, size: CGSize(width: size, height: size))
+        let node = SKSpriteNode(texture: Self.crystal, size: CGSize(width: size, height: size))
         node.alpha = .random(in: 0.55...1)
         node.zPosition = 100
         node.position = CGPoint(x: .random(in: -60...(self.size.width + 60)), y: y)
@@ -412,7 +522,7 @@ final class SnowScene: SKScene {
     func spawnChunk(at p: CGPoint, vx: CGFloat, vy: CGFloat = .random(in: 0...30), skip: Pile? = nil) {
         guard chunks.count < maxChunks else { return }
         let size = CGFloat.random(in: 2.5...5)
-        let node = SKSpriteNode(texture: texture, size: CGSize(width: size, height: size))
+        let node = SKSpriteNode(texture: Tex.ball, size: CGSize(width: size, height: size))
         node.zPosition = 101
         node.position = p
         addChild(node)
@@ -431,9 +541,16 @@ final class SnowScene: SKScene {
             let decay = exp(-2.2 * dt)
             f.ix *= decay
             f.iy *= decay
-            let sway = sin(t * 1.3 + f.phase) * (6 + f.size * 2)
+            // Slowly rolling gusts carry groups together. Each crystal tumbles at
+            // a different rate and foreshortens as it turns edge-on.
+            let spin = f.phase + t*(0.34+f.size*0.09)
+            let eddy = sin(p.y*0.012 + p.x*0.002 + t*0.8)
+            let flutter = sin(spin*1.7)
+            let sway = sin(spin*1.3)*(8+f.size*2) + 12*eddy + 6*flutter
+            f.node.zRotation = spin*0.72 + eddy*0.4
+            f.node.yScale = 0.82+0.18*flutter
             let nx = p.x + (wind + sway + f.ix) * dt
-            let ny = min(p.y - (f.vy + f.iy) * dt, size.height + 300)
+            let ny = min(p.y - (f.vy + f.iy + 8*flutter - 6*eddy) * dt, size.height + 300)
             // Flakes fall in front of the windows: only some settle on a ledge they pass, the rest keep falling.
             let hit = land(x: nx, prevY: p.y, y: ny, amount: f.size * 1.1, skip: nil, stickChance: 0.3,
                            bounceOdds: f.bounces < 2 ? (bare: 0.4, snow: 0.12) : nil)
@@ -474,8 +591,7 @@ final class SnowScene: SKScene {
     // MARK: - Cursor interaction
 
     /// Polls the pointer (no permissions needed) and detects a fast side-to-side mouse shake.
-    private func updateCursor(dt: CGFloat, t: TimeInterval) {
-        let g = NSEvent.mouseLocation   // global Cocoa coords
+    func updateCursor(global g: CGPoint, dt: CGFloat, t: TimeInterval) {
         let m = CGPoint(x: g.x - screenFrame.minX, y: g.y - screenFrame.minY)
         let inside = m.x >= 0 && m.x <= size.width && m.y >= 0 && m.y <= size.height
         if dt > 0 && inside && cursorInside {
@@ -525,7 +641,7 @@ final class SnowScene: SKScene {
     func carvePiles() {
         let speed = min(cursorSpeed, 2500)
         var targets: [(pile: Pile, minX: CGFloat, baseY: CGFloat)] = [(ground, 0, 0)]
-        for s in windows.values where s.visible { targets.append((s.pile, s.rect.minX, s.rect.maxY)) }
+        for s in visibleWindows { targets.append((s.pile, s.rect.minX, s.rect.maxY)) }
         for (pile, minX, baseY) in targets {
             let rel = cursor.y - baseY                           // pointer height above this ledge
             guard rel > -8, rel < pile.maxHeight + brushRadius,
@@ -560,7 +676,7 @@ final class SnowScene: SKScene {
         var extra = 0
         let maxExtra = 1400
         var lofts: [(samples: [(x: CGFloat, h: CGFloat)], minX: CGFloat, baseY: CGFloat)] = [(ground.loft(fraction: 0.75), 0, 0)]
-        for s in windows.values where s.visible {
+        for s in visibleWindows {
             lofts.append((s.pile.loft(fraction: 0.85), s.rect.minX, s.rect.maxY))
         }
         for (samples, minX, baseY) in lofts {
@@ -592,7 +708,7 @@ final class SnowScene: SKScene {
             let p = c.node.position
             let nx = p.x + c.vx * dt
             let ny = p.y - c.vy * dt
-            let hit = land(x: nx, prevY: p.y, y: ny, amount: 2.2, skip: c.skip,
+            let hit = land(x: nx, prevY: p.y, y: ny, amount: c.snowAmount, skip: c.skip,
                            bounceOdds: c.bounces < 1 && c.vy > 250 ? (bare: 0.6, snow: 0.3) : nil)
             if case let .bounced(surfaceY, onBare) = hit {
                 // Clumps hitting hard rebound a little and skitter sideways.
@@ -627,7 +743,7 @@ final class SnowScene: SKScene {
             let bare = h < 1.5
             return Double.random(in: 0..<1) < (bare ? odds.bare : odds.snow) ? .bounced(surfaceY: surface, onBare: bare) : nil
         }
-        for s in windows.values where s.visible && s.pile !== skip {
+        for s in candidates(at: x) where s.pile !== skip {
             let r = s.rect
             guard x >= r.minX, x < r.maxX, let c = s.pile.column(forLocalX: x - r.minX), s.pile.exposed[c] else { continue }
             let h = s.pile.height(at: c)
@@ -649,14 +765,39 @@ final class SnowScene: SKScene {
     }
 
     private static func makeFlakeTexture() -> SKTexture {
-        let d = 24
-        let image = NSImage(size: NSSize(width: d, height: d), flipped: false) { rect in
-            let colors = [NSColor.white, NSColor.white.withAlphaComponent(0.85), NSColor.white.withAlphaComponent(0)]
-            let g = NSGradient(colors: colors, atLocations: [0, 0.45, 1], colorSpace: .sRGB)
-            g?.draw(in: NSBezierPath(ovalIn: rect), relativeCenterPosition: .zero)
+        let image = NSImage(size:NSSize(width:64,height:64),flipped:false) { rect in
+            let mist = NSGradient(colors:[.white,NSColor.white.withAlphaComponent(0.44),
+                                          NSColor.white.withAlphaComponent(0)],
+                                  atLocations:[0,0.31,1],colorSpace:.sRGB)
+            mist?.draw(in:NSBezierPath(ovalIn:rect),relativeCenterPosition:.zero)
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.translateBy(x:32,y:32)
+            cg.setLineCap(.round)
+            for arm in 0..<6 {
+                let path = CGMutablePath()
+                path.move(to:.zero)
+                path.addLine(to:CGPoint(x:0,y:29))
+                for y in [10,18] {
+                    for dx in [-7,7] {
+                        path.move(to:CGPoint(x:0,y:y))
+                        path.addLine(to:CGPoint(x:dx,y:y+6))
+                    }
+                }
+                cg.setLineWidth(5)
+                cg.setStrokeColor(NSColor(calibratedRed:0.66,green:0.85,blue:1,alpha:0.67).cgColor)
+                cg.addPath(path)
+                cg.strokePath()
+                cg.setLineWidth(arm < 3 ? 3.5 : 2.6)
+                cg.setStrokeColor(NSColor.white.cgColor)
+                cg.addPath(path)
+                cg.strokePath()
+                cg.rotate(by:.pi/3)
+            }
             return true
         }
-        return SKTexture(image: image)
+        let crystal = SKTexture(image:image)
+        crystal.usesMipmaps = true
+        return crystal
     }
 
     // MARK: - Staying out of the way / ⌘-grab
@@ -698,7 +839,8 @@ final class SnowScene: SKScene {
             let target: CGFloat = (p === near && !cmd) ? 0.22 : 1
             p.node.alpha += (target - p.node.alpha) * min(1, dt * 10)
         }
-        let capture = grabbed != nil || (cmd && near?.draggable == true)
+        let capture = grabbed != nil || heldPet != nil ||
+            (cmd && cursorInside && (near?.draggable == true || effect(of:PlayTab.self)?.rect.contains(cursor) == true || pets.contains { $0.hit(cursor) }))
         if let w = view?.window, w.ignoresMouseEvents == capture {
             w.ignoresMouseEvents = !capture
             if capture { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
@@ -707,6 +849,17 @@ final class SnowScene: SKScene {
 
     override func mouseDown(with event: NSEvent) {
         let pt = event.location(in: self)
+        guard event.modifierFlags.contains(.command) else { return }
+        if let pet = pets.last(where:{ $0.hit(pt) }) {
+            heldPet = pet
+            grabStart = pt
+            grabMoved = false
+            if let cat = pet as? CatTraversal {
+                grabOffset = CGPoint(x:cat.position.x-pt.x,y:cat.position.y-pt.y)
+            } else { grabOffset = .zero }
+            return
+        }
+        if let tab = effect(of:PlayTab.self), tab.click(at:pt,count:event.clickCount,in:self) { return }
         guard let p = perched(at: pt, slack: 4), p.draggable else { return }
         grabbed = p
         p.held = true
@@ -717,14 +870,24 @@ final class SnowScene: SKScene {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let p = grabbed else { return }
         let pt = event.location(in: self)
         if hypot(pt.x - grabStart.x, pt.y - grabStart.y) > 4 { grabMoved = true }
+        if let pet = heldPet {
+            if grabMoved { pet.drag(to:CGPoint(x:pt.x+grabOffset.x,y:pt.y+grabOffset.y),in:self) }
+            return
+        }
+        guard let p = grabbed else { return }
         p.node.position = CGPoint(x: pt.x + grabOffset.x, y: pt.y + grabOffset.y)
         p.node.alpha = 1
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let pet = heldPet {
+            heldPet = nil
+            if grabMoved { pet.release(in:self) }
+            else { _ = pet.click(at:grabStart,count:event.clickCount,in:self) }
+            return
+        }
         guard let p = grabbed else { return }
         grabbed = nil
         p.held = false

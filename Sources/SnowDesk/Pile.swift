@@ -21,21 +21,30 @@ final class Pile {
     private var spillRight: CGFloat = 0
 
     init(width: CGFloat, maxHeight: CGFloat) {
-        let n = max(1, Int(width / Pile.colW))
+        self.width = width
+        let n = max(1, Int(ceil(width / Pile.colW)))
         heights = Array(repeating: 0, count: n)
         exposed = Array(repeating: true, count: n)
         self.maxHeight = maxHeight
         node.fillColor = NSColor(calibratedWhite: 1, alpha: 0.97)
-        node.strokeColor = NSColor(calibratedRed: 0.72, green: 0.80, blue: 0.92, alpha: 0.85)
-        node.lineWidth = 1
+        // Do not tessellate a second stroked mesh for every snow deposit.
+        node.strokeColor = .clear
+        node.lineWidth = 0
         node.isAntialiased = true
     }
 
     var count: Int { heights.count }
-    var width: CGFloat { CGFloat(heights.count) * Pile.colW }
+    private(set) var width: CGFloat
+    private(set) var hasSnow = false
+
+    func center(_ index: Int) -> CGFloat {
+        let left = CGFloat(index) * Self.colW
+        return (left + min(width, left + Self.colW)) / 2
+    }
     var isEmpty: Bool { !heights.contains { $0 > 0.3 } }
 
     func column(forLocalX x: CGFloat) -> Int? {
+        guard x >= 0, x < width else { return nil }
         let c = Int(x / Pile.colW)
         return (c >= 0 && c < heights.count) ? c : nil
     }
@@ -43,7 +52,10 @@ final class Pile {
     func height(at c: Int) -> CGFloat { heights[c] }
 
     func resize(to width: CGFloat) {
-        let n = max(1, Int(width / Pile.colW))
+        guard width != self.width else { return }
+        self.width = width
+        dirty = true
+        let n = max(1, Int(ceil(width / Pile.colW)))
         guard n != heights.count else { return }
         let old = heights
         heights = (0..<n).map { i in
@@ -55,6 +67,7 @@ final class Pile {
     }
 
     func deposit(column c: Int, amount: CGFloat) {
+        hasSnow = true
         heights[c] += amount * 0.5
         let side = amount * 0.25
         if c > 0, exposed[c - 1] { heights[c - 1] += side } else { heights[c] += side }
@@ -63,6 +76,7 @@ final class Pile {
     }
 
     func setHeight(_ c: Int, _ h: CGFloat) {
+        if h > 0 { hasSnow = true }
         heights[c] = max(0, h)
         dirty = true
     }
@@ -73,7 +87,7 @@ final class Pile {
         for i in heights.indices where heights[i] > 0.6 {
             let r = heights[i] * fraction
             heights[i] -= r
-            out.append((CGFloat(i) * Pile.colW + Pile.colW / 2, r))
+            out.append((center(i), r))
         }
         if !out.isEmpty { dirty = true }
         return out
@@ -93,7 +107,7 @@ final class Pile {
             let edge = 1 - abs(CGFloat(i - peak)) / CGFloat(half + 1)   // breaks deepest at the peak
             let r = heights[i] * (0.35 + 0.45 * edge)
             heights[i] -= r
-            out.append((CGFloat(i) * Pile.colW + Pile.colW / 2, r, dir))
+            out.append((center(i), r, dir))
         }
         dirty = true
         return out
@@ -110,6 +124,7 @@ final class Pile {
     }
 
     func add(_ c: Int, _ amount: CGFloat) {
+        hasSnow = true
         heights[c] = min(maxHeight, heights[c] + amount)
         dirty = true
     }
@@ -119,8 +134,11 @@ final class Pile {
     }
 
     func melt(by amount: CGFloat) {
+        guard hasSnow else { return }
+        hasSnow = false
         for i in heights.indices where heights[i] > 0 {
             heights[i] = max(0, heights[i] - amount)
+            if heights[i] > 0 { hasSnow = true }
             dirty = true
         }
     }
@@ -129,8 +147,9 @@ final class Pile {
     func takeAll() -> [(x: CGFloat, h: CGFloat)] {
         var out: [(CGFloat, CGFloat)] = []
         for i in heights.indices where heights[i] > 0.6 {
-            out.append((CGFloat(i) * Pile.colW + Pile.colW / 2, heights[i]))
+            out.append((center(i), heights[i]))
         }
+        hasSnow = false
         heights = Array(repeating: 0, count: heights.count)
         dirty = true
         return out
@@ -140,7 +159,7 @@ final class Pile {
     /// Returns local x positions where a lump of snow fell off the edge.
     func settle(spillsAtEdges: Bool) -> [CGFloat] {
         let n = heights.count
-        guard n > 1 else { return [] }
+        guard hasSnow, n > 1 else { return [] }
         for _ in 0..<2 {
             for i in 0..<(n - 1) where exposed[i] && exposed[i + 1] {
                 let d = heights[i] - heights[i + 1]
@@ -183,6 +202,7 @@ final class Pile {
         }
         let path = CGMutablePath()
         var inRun = false
+        var previous: CGFloat = 0
         let cw = Pile.colW
         for i in heights.indices {
             let h = exposed[i] ? heights[i] : 0
@@ -193,12 +213,17 @@ final class Pile {
                     path.addLine(to: CGPoint(x: x, y: min(h, 1.5)))
                     inRun = true
                 }
-                path.addLine(to: CGPoint(x: x + cw / 2, y: h))
+                // Skip interior points along straight or subpixel-flat runs.
+                let next = i+1 < count && exposed[i+1] ? heights[i+1] : 0
+                if previous <= 0.3 || next <= 0.3 || abs(2*h-previous-next) > 0.08 || i%4 == 0 {
+                    path.addLine(to: CGPoint(x: center(i), y: h))
+                }
             } else if inRun {
                 path.addLine(to: CGPoint(x: x, y: -0.5))
                 path.closeSubpath()
                 inRun = false
             }
+            previous = h
         }
         if inRun {
             path.addLine(to: CGPoint(x: width, y: -0.5))

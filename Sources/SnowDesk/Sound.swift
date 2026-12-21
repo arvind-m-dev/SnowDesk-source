@@ -12,7 +12,17 @@ final class Sound {
     private var next = 0
     private let loopPlayer = AVAudioPlayerNode()
     private var buffers: [Kind: AVAudioPCMBuffer] = [:]
-    private lazy var crackle = makeCrackle()
+    private let synthesis = DispatchQueue(label: "SnowDesk.synthesis", qos: .userInitiated)
+    private var pending: [Kind: [Float]] = [:]
+    private var crackle: AVAudioPCMBuffer?
+    private var preparingLoop = false
+    private var paused = false
+
+    func setPaused(_ value: Bool) {
+        guard value != paused else { return }
+        paused = value
+        soundsChanged()
+    }
 
     private init() {
         for _ in 0..<5 {
@@ -41,9 +51,23 @@ final class Sound {
     }
 
     func play(_ kind: Kind, volume: Float = 1) {
-        guard Settings.shared.sounds, ensureStarted() else { return }
-        let buf = buffers[kind] ?? make(kind)
-        buffers[kind] = buf
+        guard !paused, Settings.shared.sounds else { return }
+        guard let buf = buffers[kind] else {
+            if pending[kind] != nil {
+                if pending[kind]!.count < players.count { pending[kind]?.append(volume) }
+                return
+            }
+            pending[kind] = [volume]
+            synthesis.async { [self] in
+                let buffer = make(kind)
+                DispatchQueue.main.async { [self] in
+                    buffers[kind] = buffer
+                    for v in pending.removeValue(forKey: kind) ?? [] { play(kind, volume: v) }
+                }
+            }
+            return
+        }
+        guard ensureStarted() else { return }
         let p = players[next]
         next = (next + 1) % players.count
         p.volume = volume
@@ -53,7 +77,21 @@ final class Sound {
 
     func startCrackle() {
         crackleWanted = true
-        guard Settings.shared.sounds, ensureStarted() else { return }
+        guard !paused, Settings.shared.sounds else { return }
+        guard let crackle else {
+            guard !preparingLoop else { return }
+            preparingLoop = true
+            synthesis.async { [self] in
+                let buffer = makeCrackle()
+                DispatchQueue.main.async { [self] in
+                    crackle = buffer
+                    preparingLoop = false
+                    if crackleWanted { startCrackle() }
+                }
+            }
+            return
+        }
+        guard ensureStarted() else { return }
         loopPlayer.volume = 0.5
         loopPlayer.scheduleBuffer(crackle, at: nil, options: [.loops, .interrupts])
         loopPlayer.play()
@@ -66,7 +104,14 @@ final class Sound {
 
     /// Follow the Sounds switch: silence the crackle, or bring it back if the fire is still lit.
     func soundsChanged() {
-        if Settings.shared.sounds { if crackleWanted { startCrackle() } } else { loopPlayer.stop() }
+        if !paused && Settings.shared.sounds {
+            if crackleWanted { startCrackle() }
+        } else {
+            pending.removeAll()
+            players.forEach { $0.stop() }
+            loopPlayer.stop()
+            engine.pause()
+        }
     }
 
     // MARK: - Synthesis

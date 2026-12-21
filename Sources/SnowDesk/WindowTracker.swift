@@ -2,10 +2,11 @@ import AppKit
 import CoreGraphics
 
 /// A visible app window, in global Cocoa coordinates (origin bottom-left of the main screen).
-struct VisibleWindow {
+struct VisibleWindow: Equatable {
     let id: CGWindowID
     let rect: CGRect
     var pid: pid_t = 0
+    var tabOwner: CGWindowID? = nil
 }
 
 enum WindowTracker {
@@ -13,7 +14,20 @@ enum WindowTracker {
 
     /// Normal app windows on the current Space, front-most first.
     /// Window bounds are readable without Screen Recording permission.
-    static func snapshot() -> [VisibleWindow] {
+    // All scene updates run on the main thread. Coalesce polls from separate display links.
+    private static var last = -TimeInterval.infinity
+    private static var cached: [VisibleWindow] = []
+
+    static func snapshot(interval: TimeInterval) -> [VisibleWindow] {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - last >= interval * 0.9 {
+            cached = capture()
+            last = now
+        }
+        return cached
+    }
+
+    private static func capture() -> [VisibleWindow] {
         let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {

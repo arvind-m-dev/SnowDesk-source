@@ -9,7 +9,7 @@ final class FrostEffect: SceneEffect {
     private var base: [UInt8]
     private var threshold: [Float]
     private var scraped: [Float]
-    private var out: [UInt8]
+    private let texture: SKMutableTexture
     private var progress: Float = 0
     private var thawing = false
     private var dirty = true
@@ -22,8 +22,9 @@ final class FrostEffect: SceneEffect {
         h = max(8, Int(scene.size.height / cell))
         (base, threshold) = FrostEffect.generate(w: w, h: h)
         scraped = Array(repeating: 0, count: w * h)
-        out = Array(repeating: 0, count: w * h * 4)
+        texture = SKMutableTexture(size: CGSize(width: w, height: h))
         sprite = SKSpriteNode(color: .clear, size: scene.size)
+        sprite.texture = texture
         sprite.anchorPoint = .zero
         sprite.zPosition = 400
         scene.addChild(sprite)
@@ -35,6 +36,7 @@ final class FrostEffect: SceneEffect {
         if thawing {
             progress -= Float(dt) / 1.6
             dirty = true
+            includeRows(0...(h - 1))
             if progress <= -0.2 {
                 sprite.removeFromParent()
                 return false
@@ -42,6 +44,7 @@ final class FrostEffect: SceneEffect {
         } else if progress < 1.2 {
             progress = min(1.2, progress + Float(dt) / 5)
             dirty = true
+            includeRows(0...(h - 1))
         }
 
         // Scrape along the pointer's path.
@@ -60,7 +63,7 @@ final class FrostEffect: SceneEffect {
         }
 
         // Scraped glass slowly frosts over again.
-        regrowTimer += dt
+        regrowTimer = anyScraped ? regrowTimer + dt : 0
         if anyScraped && regrowTimer > 0.25 {
             let amount = Float(regrowTimer) * 0.02
             regrowTimer = 0
@@ -71,6 +74,7 @@ final class FrostEffect: SceneEffect {
             }
             anyScraped = still
             dirty = true
+            includeRows(0...(h - 1))
         }
 
         if dirty { redraw() }
@@ -100,36 +104,33 @@ final class FrostEffect: SceneEffect {
             }
         }
         anyScraped = true
+        includeRows(y0...y1)
         dirty = true
+    }
+
+    private var rows: ClosedRange<Int>?
+
+    private func includeRows(_ range: ClosedRange<Int>) {
+        if let old = rows {
+            rows = min(old.lowerBound, range.lowerBound)...max(old.upperBound, range.upperBound)
+        } else { rows = range }
     }
 
     private func redraw() {
         dirty = false
-        let p = progress
-        out.withUnsafeMutableBufferPointer { o in
-            base.withUnsafeBufferPointer { b in
-                for i in 0..<(w * h) {
-                    // Image rows are top-down; our arrays are bottom-up.
-                    let row = h - 1 - i / w, col = i % w
-                    let src = row * w + col
-                    let a = max(0, min(1, (p - threshold[src]) * 5)) * (1 - scraped[src])
-                    let j = i * 4, k = src * 4
-                    o[j] = UInt8(Float(b[k]) * a)
-                    o[j + 1] = UInt8(Float(b[k + 1]) * a)
-                    o[j + 2] = UInt8(Float(b[k + 2]) * a)
-                    o[j + 3] = UInt8(Float(b[k + 3]) * a)
+        let changed = rows ?? 0...(h - 1)
+        rows = nil
+        // SpriteKit owns the pixel memory. Capture immutable snapshots for its callback.
+        texture.modifyPixelData { [w, h, base, threshold, scraped, progress] bytes, length in
+            guard let bytes, length >= w * h * 4 else { return }
+            let output = bytes.assumingMemoryBound(to: UInt8.self)
+            for y in changed {
+                for i in (y * w)..<((y + 1) * w) {
+                    let alpha = max(0, min(1, (progress - threshold[i]) * 5)) * (1 - scraped[i])
+                    for j in (4 * i)..<(4 * i + 4) { output[j] = UInt8(Float(base[j]) * alpha) }
                 }
             }
         }
-        let data = Data(out) as CFData
-        guard let provider = CGDataProvider(data: data),
-              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { return }
-        sprite.texture = SKTexture(cgImage: img)
-        sprite.size = CGSize(width: CGFloat(w) * cell, height: CGFloat(h) * cell)
     }
 
     // MARK: - Generation

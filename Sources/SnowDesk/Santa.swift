@@ -361,7 +361,7 @@ final class SantaEffect: SceneEffect {
         }
 
         // Drop the present as the sleigh passes over the chosen window.
-        if !dropped, let d = drop, abs(sp.x - d.x) < 14, sp.y > d.y + 20 {
+        if Settings.shared.giftsEnabled, !dropped, let d = drop, abs(sp.x - d.x) < 14, sp.y > d.y + 20 {
             dropped = true
             let vx = cos(sa) * speed * 0.25
             scene.add(PresentEffect(at: CGPoint(x: sp.x, y: sp.y + 4), vx: vx, scene: scene))
@@ -455,6 +455,17 @@ final class PresentEffect: SceneEffect {
         return true
     }
 
+    private weak var message: SKNode?
+    func clearMessage() { message?.removeFromParent() }
+
+    func dismiss(in scene: SnowScene) {
+        if let perch { scene.unperch(perch) }
+        perch = nil
+        node.removeAllActions()
+        node.removeFromParent()
+        finished = true
+    }
+
     private func open(in scene: SnowScene) {
         opened = true
         Sound.shared.play(.pop)
@@ -471,14 +482,23 @@ final class PresentEffect: SceneEffect {
             up.timingMode = .easeOut
             s.run(.sequence([up, .group([.moveBy(x: 0, y: -50, duration: 1), .fadeOut(withDuration: 1)]), .removeFromParent()]))
         }
-        let label = SKLabelNode(text: PresentEffect.messages.randomElement()!)
+        if Settings.shared.greetingsEnabled { showMessage(in: scene) }
+        node.run(.sequence([.wait(forDuration: 4), .fadeOut(withDuration: 0.8), .run { [weak self, weak scene] in
+            if let scene { self?.dismiss(in: scene) }
+        }]))
+    }
+
+    private func showMessage(in scene: SnowScene) {
+        let label = SKLabelNode(text: Settings.shared.customGreeting ?? PresentEffect.messages.randomElement()!)
         label.fontName = "Avenir Next Demi Bold"
         label.fontSize = 15
         label.fontColor = .white
         label.verticalAlignmentMode = .center
+        label.fontSize *= min(1, scene.size.width * 0.85 / max(1, label.frame.width))
         let bw = label.frame.width + 24
         let bubble = Shape.rect(CGRect(x: -bw / 2, y: -14, width: bw, height: 28), radius: 14,
                                 fill: rgb(0.1, 0.12, 0.2, 0.85), stroke: rgb(1, 1, 1, 0.3))
+        message = bubble
         bubble.addChild(label)
         // Keep the bubble on screen.
         let worldX = node.position.x
@@ -488,11 +508,5 @@ final class PresentEffect: SceneEffect {
         bubble.alpha = 0
         node.addChild(bubble)
         bubble.run(.group([.scale(to: 1, duration: 0.25), .fadeIn(withDuration: 0.25)]))
-        node.run(.sequence([.wait(forDuration: 4), .fadeOut(withDuration: 0.8), .run { [weak self, weak scene] in
-            guard let self else { return }
-            if let p = self.perch { scene?.unperch(p) }
-            self.node.removeFromParent()
-            self.finished = true
-        }]))
     }
 }

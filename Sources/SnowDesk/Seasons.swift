@@ -2,13 +2,14 @@ import Foundation
 
 /// Living things and scenery that can be switched on independently of the weather.
 enum Scenery: String, CaseIterable {
-    case birds, butterflies, bats, skiers, sledders, river
+    case birds, butterflies, bats, skiers, sledders, river, skaters
 
     var title: String {
         switch self {
         case .birds: return "Birds"
         case .butterflies: return "Butterflies"
         case .bats: return "Bats"
+        case .skaters: return "Ice skaters"
         case .skiers: return "Skiers"
         case .sledders: return "Sledders"
         case .river: return "River Along the Bottom"
@@ -42,7 +43,7 @@ enum Season: String, CaseIterable {
 
     var scenery: Set<Scenery> {
         switch self {
-        case .winter: return [.birds, .skiers, .sledders]
+        case .winter: return [.birds, .skiers, .sledders, .skaters]
         case .spring: return [.birds, .butterflies, .river]
         case .summer: return [.birds, .butterflies, .river]
         case .autumn: return [.birds, .river]
@@ -63,7 +64,7 @@ enum Season: String, CaseIterable {
 
     /// Season from the calendar; the southern hemisphere is flipped.
     static func current(on date: Date = Date(), latitude: Double = 1) -> Season {
-        var m = Calendar.current.component(.month, from: date)
+        var m = Calendar(identifier: .gregorian).component(.month, from: date)
         if latitude < 0 { m = (m + 5) % 12 + 1 }
         switch m {
         case 12, 1, 2: return .winter
@@ -94,8 +95,8 @@ enum EventKind: String, CaseIterable {
         switch self {
         case .christmas: return "Merry Christmas"
         case .newYear:
-            let y = Calendar.current.component(.year, from: Date())
-            let m = Calendar.current.component(.month, from: Date())
+            let y = Calendar(identifier: .gregorian).component(.year, from: Date())
+            let m = Calendar(identifier: .gregorian).component(.month, from: Date())
             return "Happy New Year \(m >= 7 ? y + 1 : y)"
         case .valentines: return "Happy Valentine's Day"
         case .easter: return "Happy Easter"
@@ -131,7 +132,7 @@ enum EventKind: String, CaseIterable {
 
     /// The event on (or a few days around) this date, if any.
     static func on(_ date: Date = Date()) -> EventKind? {
-        let cal = Calendar.current
+        let cal = Calendar(identifier: .gregorian)
         let y = cal.component(.year, from: date), m = cal.component(.month, from: date), d = cal.component(.day, from: date)
         func near(_ month: Int, _ day: Int, before: Int, after: Int) -> Bool {
             guard let target = cal.date(from: DateComponents(year: y, month: month, day: day)),
@@ -142,16 +143,36 @@ enum EventKind: String, CaseIterable {
         if (m == 12 && d >= 31) || (m == 1 && d <= 2) { return .newYear }
         if m == 12 && d >= 10 { return .christmas }
         if near(2, 14, before: 3, after: 0) { return .valentines }
+        let holi = festivalDate(.holi, year: y) ?? holiDates[y]
+        let diwali = festivalDate(.diwali, year: y) ?? diwaliDates[y]
+        // An exact festival date takes precedence over nearby celebrations.
+        if let (dm, dd) = diwali, m == dm, d == dd { return .diwali }
+        if let (hm, hd) = holi, m == hm, d == hd { return .holi }
         if near(10, 31, before: 6, after: 0) { return .halloween }
         if let (em, ed) = easter(y), near(em, ed, before: 2, after: 1) { return .easter }
-        if let (hm, hd) = holiDates[y], near(hm, hd, before: 2, after: 1) { return .holi }
-        if let (dm, dd) = diwaliDates[y], near(dm, dd, before: 3, after: 2) { return .diwali }
+        if let (hm, hd) = holi, near(hm, hd, before: 2, after: 1) { return .holi }
+        if let (dm, dd) = diwali, near(dm, dd, before: 3, after: 2) { return .diwali }
         return nil
     }
 
+    // Allow regional dates and later years without shipping another executable.
+    static func festivalDate(_ kind: EventKind, year: Int) -> (Int, Int)? {
+        guard let values = UserDefaults.standard.dictionary(forKey: "festivalDates") as? [String: String],
+              let value = values["\(kind.rawValue)-\(year)"] else { return nil }
+        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let month = Int(parts[0]), let day = Int(parts[1]),
+              (1...12).contains(month), (1...31).contains(day) else { return nil }
+        let calendar = Calendar(identifier: .gregorian)
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
+              calendar.component(.day, from: date) == day else { return nil }
+        return (month, day)
+    }
+
     // Lunar-calendar festivals (main day).
-    private static let holiDates: [Int: (Int, Int)] = [2026: (3, 4), 2027: (3, 22), 2028: (3, 11), 2029: (3, 1), 2030: (3, 20)]
-    private static let diwaliDates: [Int: (Int, Int)] = [2026: (11, 8), 2027: (10, 29), 2028: (10, 17), 2029: (11, 5), 2030: (10, 26)]
+    private static let holiDates: [Int: (Int, Int)] = [2026: (3, 4), 2027: (3, 22), 2028: (3, 11), 2029: (3, 1), 2030: (3, 20),
+        2031: (3, 9), 2032: (3, 27), 2033: (3, 16), 2034: (3, 5), 2035: (3, 24)]
+    private static let diwaliDates: [Int: (Int, Int)] = [2026: (11, 8), 2027: (10, 29), 2028: (10, 17), 2029: (11, 5), 2030: (10, 26),
+        2031: (11, 14), 2032: (11, 2), 2033: (10, 22), 2034: (11, 10), 2035: (10, 30)]
 
     /// Western Easter Sunday (anonymous Gregorian algorithm).
     static func easter(_ y: Int) -> (Int, Int)? {

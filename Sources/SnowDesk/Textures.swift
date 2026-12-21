@@ -174,6 +174,7 @@ func glowSprite(_ color: NSColor, size: CGFloat, alpha: CGFloat = 1) -> SKSprite
 /// Draws vector shape nodes once into a texture. SKShapeNode re-tessellates its path (and strokes) every frame,
 /// which is the biggest CPU cost here; a baked sprite costs almost nothing. Identical parts share one texture via `key`.
 enum Bake {
+    static func clearCache() { cache.removeAll() }
     private static let view = SKView(frame: NSRect(x: 0, y: 0, width: 8, height: 8))
     private static var cache: [String: (texture: SKTexture, frame: CGRect)] = [:]
 
@@ -182,7 +183,10 @@ enum Bake {
         let baked: (texture: SKTexture, frame: CGRect)?
         if let key, let c = cache[key] { baked = c } else {
             baked = render(node)
-            if let key, let b = baked { cache[key] = b }
+            if let key, let b = baked {
+                if cache.count >= 128 { clearCache() }
+                cache[key] = b
+            }
         }
         guard let (tex, f) = baked else { return SKSpriteNode(color: .clear, size: CGSize(width: 1, height: 1)) }
         let s = SKSpriteNode(texture: tex, size: f.size)

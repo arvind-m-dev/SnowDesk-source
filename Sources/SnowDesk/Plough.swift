@@ -6,7 +6,7 @@ import SpriteKit
 final class PloughEffect: SceneEffect {
     private let cat: Snowcat3D
     private let body: SKSpriteNode
-    private let frames: [SKTexture]
+    private var frames: [SKTexture] = []
     private var travelled: CGFloat = 0
     private let shadow: SKSpriteNode
     private let spray = SKEmitterNode()
@@ -23,14 +23,14 @@ final class PloughEffect: SceneEffect {
         bladeHeight = big ? 34 : 17
         x = -cat.viewport.width
         scene.ground.ploughsActive += 1      // let the cut walls stand instead of draining into the cleared lane
-        frames = cat.frames()
-        body = SKSpriteNode(texture: frames[0], size: cat.viewport)
+        body = SKSpriteNode(color: .clear, size: cat.viewport)
         body.zPosition = 60
         scene.addChild(body)
 
         shadow = SKSpriteNode(texture: Tex.glow, size: CGSize(width: cat.viewport.width * 0.95, height: cat.viewport.height * 0.18))
         shadow.color = .black
         shadow.colorBlendFactor = 1
+        shadow.isHidden = true
         shadow.alpha = 0.35
         shadow.zPosition = 59
         scene.addChild(shadow)
@@ -60,6 +60,11 @@ final class PloughEffect: SceneEffect {
     private var bladeX: CGFloat { x + cat.viewport.width * (cat.bladeFrontFraction - 0.5) }
 
     func update(dt: CGFloat, t: TimeInterval, in scene: SnowScene) -> Bool {
+        if frames.isEmpty {
+            guard let loop = cat.prepareFrame() else { return true }
+            frames = loop
+            shadow.isHidden = false
+        }
         let step = speed * dt
         x += step
         let vp = cat.viewport
