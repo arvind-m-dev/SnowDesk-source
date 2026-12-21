@@ -5,6 +5,12 @@ let package = Package(
     name: "SnowDesk",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "SnowDesk", path: "Sources/SnowDesk")
+        .executableTarget(name: "SnowDesk", path: "Sources/SnowDesk"),
+        .testTarget(
+            name: "SnowDeskTests",
+            dependencies: ["SnowDesk"],
+            path: "Tests/SnowDeskTests",
+            resources: [.copy("Fixtures")]
+        )
     ]
 )
