@@ -34,20 +34,22 @@ final class CatLifeTests: XCTestCase {
         XCTAssertEqual(budget.sample(wall:t,cpu:cpu,mode:.smooth),60)
     }
 
-    func testRouteNeedsLowerShelfAndLosesIt() {
+    func testRouteUsesOnlyRealTabsAsIntermediateSteps() {
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
+        let host = VisibleWindow(id:50,rect:CGRect(x:15,y:0,width:725,height:400))
         let dock = VisibleWindow(id:DesktopSurfaces.dockID,rect:CGRect(x:80,y:0,width:190,height:55))
-        let bar = VisibleWindow(id:51,rect:CGRect(x:295,y:134,width:115,height:30))
-        let upper = VisibleWindow(id:52,rect:CGRect(x:455,y:229,width:180,height:32))
+        let low = VisibleWindow(id:51,rect:CGRect(x:110,y:43,width:135,height:30),tabOwner:50)
+        let mid = VisibleWindow(id:52,rect:CGRect(x:295,y:134,width:115,height:30),tabOwner:50)
+        let upper = VisibleWindow(id:53,rect:CGRect(x:455,y:228,width:180,height:30),tabOwner:50)
         func path() -> [CatShelf] {
             CatRoutes.path(in:scene,from:CGPoint(x:124,y:0),on:nil,unit:20,confidence:0.75,
-                           dock:false,near:CGPoint(x:490,y:262),occupied:[])
+                           dock:false,near:CGPoint(x:490,y:258),occupied:[])
         }
-        scene.updateWindows([dock,bar,upper],at:1)
+        scene.updateWindows([low,mid,upper,dock,host],at:1)
         let route = path()
-        XCTAssertEqual(route.map(\.id),[dock.id,bar.id,upper.id])
-        scene.updateWindows([dock,upper],at:2)
-        XCTAssertNil(route.first(where:{ $0.id == bar.id })?.point(scene))
+        XCTAssertEqual(route.map(\.id),[low.id,mid.id,upper.id])
+        scene.updateWindows([low,upper,dock,host],at:2)
+        XCTAssertNil(route.first(where:{ $0.id == mid.id })?.point(scene))
         XCTAssertTrue(path().isEmpty)
     }
 

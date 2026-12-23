@@ -3,43 +3,33 @@ import SpriteKit
 @testable import SnowDesk
 
 final class CursorPlayTests: XCTestCase {
-    func testShortFlickAndCooldown() {
-        var play = CursorPlay(random:{ 0 })
-        func invite(_ t: CGFloat) -> Bool {
-            play.invite(at:t,distance:5,playfulness:0.95,energy:1,fatigue:0,kitten:true)
-        }
-        XCTAssertFalse(invite(0))
-        play.sample(at:1,inside:true,speed:90)
-        play.sample(at:1.1,inside:true,speed:0)
-        XCTAssertTrue(invite(1.2))
-        XCTAssertTrue(play.interested(at:1.5))
-        XCTAssertFalse(play.interested(at:2))
+    func testFollowRenewsWithMovementAndEndsOnExit() {
+        var play = CursorPlay(random:{ 0.99 })
+        XCTAssertFalse(play.invite(at:0))
+        play.sample(at:1,inside:true,speed:12)
+        XCTAssertTrue(play.invite(at:1.2))
+        XCTAssertFalse(play.invite(at:1.3))
+        XCTAssertTrue(play.interested(at:2))
+        XCTAssertFalse(play.interested(at:3))
         play.sample(at:3,inside:true,speed:120)
-        XCTAssertFalse(invite(3))
-        play.sample(at:9,inside:true,speed:90)
-        XCTAssertTrue(invite(9))
-        play.sample(at:9.1,inside:false,speed:90)
-        XCTAssertFalse(play.interested(at:9.1))
-        XCTAssertFalse(invite(20))
+        XCTAssertTrue(play.invite(at:3))
+        play.sample(at:3.1,inside:false,speed:90)
+        XCTAssertFalse(play.interested(at:3.1))
+        XCTAssertFalse(play.invite(at:3.2))
     }
 
-    func testIndependentChoicesAndBoundedLead() {
-        for roll: CGFloat in [0.1,0.99] {
-            var play = CursorPlay(random:{ roll })
-            play.sample(at:1,inside:true,speed:200)
-            XCTAssertEqual(play.invite(at:1,distance:7,playfulness:0.8,energy:1,fatigue:0,kitten:false),roll < 0.5)
-        }
+    func testBoundedLead() {
         for sign: CGFloat in [-1,1] {
             let aim = CursorPlay.aim(CGPoint(x:50,y:15),velocity:CGVector(dx:9000*sign,dy:0),unit:20)
             XCTAssertEqual(aim,50+sign*20)
         }
     }
 
-    func testBatPounceAndIgnoreUnrelatedWindow() {
+    func testBatAndFollowWithoutCreatingJumpTargets() {
         _ = NSApplication.shared
         for (offset,expected) in [(CGPoint(x:14,y:19),CatTraversal.Mode.swipe),
-                                  (CGPoint(x:46,y:19),.windUp),
-                                  (CGPoint(x:4,y:125),.rest)] {
+                                  (CGPoint(x:46,y:19),.swipe),
+                                  (CGPoint(x:4,y:125),.follow)] {
             let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:900,height:600),isPrimary:true)
             scene.cursorPlayEnabled = true
             scene.updateWindows([VisibleWindow(id:71,rect:CGRect(x:480,y:10,width:320,height:115))],at:0)
@@ -63,6 +53,28 @@ final class CursorPlayTests: XCTestCase {
             XCTAssertTrue(followed)
             XCTAssertEqual(cat.mode,expected)
         }
+    }
+
+    func testDistantCursorAlwaysGetsAttentionWithoutClicking() {
+        _ = NSApplication.shared
+        let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:1920,height:1080),isPrimary:true)
+        scene.cursorPlayEnabled = true
+        let cat = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:true)[0],
+                               cursorPlay:CursorPlay(random:{ 0.99 }))
+        scene.add(cat)
+        defer { cat.detach() }
+        cat.drag(to:CGPoint(x:110,y:0),in:scene)
+        cat.release(in:scene)
+        for _ in 0..<100 where cat.mode != .rest { _ = cat.update(dt:0.05,t:0,in:scene) }
+        let start = cat.position.x
+        for frame in 0..<22 {
+            let t = Double(frame)*0.05
+            scene.updateCursor(global:CGPoint(x:1500+frame*2,y:800),dt:0.05,t:t)
+            _ = cat.update(dt:0.05,t:t,in:scene)
+        }
+        XCTAssertEqual(cat.mode,.follow)
+        XCTAssertGreaterThan(cat.position.x,start+40)
+        XCTAssertNil(cat.standingOn)
     }
 
     func testOneLeaderPerDisplayAndLiveSwitch() {

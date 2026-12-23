@@ -50,7 +50,21 @@ final class PlayBall {
         lastToy = picked
         return picked
     }
-    private var wait = CGFloat.random(in:1.7...3.6)
+    // The weighted mean is 29.6 minutes. Advance in active scene time only.
+    static func nextDelay() -> CGFloat {
+        switch Int.random(in:0..<20) {
+        case 0..<3: return .random(in:300...600)
+        case 3..<6: return .random(in:600...1200)
+        default: return .random(in:1680...2820)
+        }
+    }
+    private(set) var wait = PlayBall.nextDelay()
+    private(set) var remaining: CGFloat = 0
+    private(set) var resting = false
+    private var breakTime: CGFloat = 0
+    private var departing: CGFloat = 0
+    private var inSession: Bool { remaining > 0 || departing > 0 }
+
     private var age: CGFloat = 0
     private var limit = 0
     private(set) var radius: CGFloat = 8
@@ -210,10 +224,19 @@ final class PlayBall {
             piece.run(.sequence([.group([.sequence([burst,.moveBy(x:dx*0.22,y:-radius*1.6,duration:0.25)]),
                 .rotate(byAngle:4,duration:0.42),.fadeOut(withDuration:0.42)]),.removeFromParent()]))
         }
-        clear()
+        removeToy()
+        if remaining > 5 { wait = .random(in:3...5) }
+        else { clear() }
     }
 
     func clear() {
+        removeToy()
+        remaining = 0
+        departing = 0
+        wait = Self.nextDelay()
+    }
+
+    private func removeToy() {
         active = false
         player = nil
         thread.removeFromSuperlayer()
@@ -225,21 +248,54 @@ final class PlayBall {
         ball.removeFromSuperlayer()
         fallback?.removeFromParent()
         fallback = nil
-        wait = .random(in:16...44)
+        resting = false
+        breakTime = 0
     }
 
     func tick(_ dt: CGFloat, in scene: SnowScene) {
+        // The settings handler cancels active play on disable. Do not read
+        // defaults every frame while waiting for a minutes-long timer.
+        if !active && !inSession && wait > dt {
+            wait -= dt
+            return
+        }
+        guard Self.enabled else { clear(); return }
+        if remaining > 0 {
+            remaining = max(0,remaining-dt)
+            if remaining == 0 {
+                guard active else { clear(); return }
+                departing = 0.68
+                resting = true
+                velocity = CGVector(dx:velocity.dx*0.3,dy:0)
+            }
+        }
         if !active {
             wait -= dt
             guard wait <= 0 else { return }
-            wait = 0.38
-            guard Self.enabled, !scene.pets.contains(where:{ ($0 as? CatTraversal)?.previewing == true }), let cat = scene.pets.compactMap({ $0 as? CatTraversal })
+            wait = .random(in:1.5...4)
+            guard !scene.pets.contains(where:{ ($0 as? CatTraversal)?.previewing == true }), let cat = scene.pets.compactMap({ $0 as? CatTraversal })
                 .filter({ $0.canChaseBall }).randomElement() else { return }
+            if remaining == 0 { remaining = .random(in:120...300) }
             drop(for:cat,in:scene)
         }
         age += dt
-        guard let player, player.mode == .ball, scene.effects.contains(where:{ $0 === player }),
-              age < 17, hits < limit else { clear(); return }
+        guard let player, player.mode == .ball, scene.effects.contains(where:{ $0 === player })
+            else { clear(); return }
+        if departing > 0 {
+            departing = max(0,departing-dt)
+            if departing == 0 { clear(); return }
+        } else if remaining == 0 {
+            // Explicit, one-off test and preview drops remain short.
+            if age >= 17 || hits >= limit { clear(); return }
+        } else if resting {
+            breakTime -= dt
+            if breakTime <= 0 { resting = false; age = 0 }
+        } else if age > 16 || hits >= limit {
+            // Leave the same toy on the ground between short bursts of play.
+            resting = true
+            breakTime = .random(in:2.4...7.8)
+            limit = hits + .random(in:2...5)
+        }
         // Integrate at most 1/90 s at a time even with slow weather updates.
         let steps = max(1,Int(ceil(dt*90)))
         let h = dt / CGFloat(steps)
@@ -260,7 +316,7 @@ final class PlayBall {
                 velocity.dx += (34*sin(age*3.6)-velocity.dx)*h*2.5
             }
             point.y += velocity.dy*h
-            if point.y <= floor {
+            if departing == 0 && point.y <= floor {
                 point.y = floor
                 velocity.dy = velocity.dy < -42 ? -velocity.dy * toy.bounce : 0
                 velocity.dx *= exp(-h*1.9)
@@ -306,7 +362,7 @@ final class PlayBall {
             ball.add(roll,forKey:"spin")
             ball.position = point
             ball.setAffineTransform(CGAffineTransform(rotationAngle:spin))
-            ball.opacity = Float(min(1,max(0,17-age)))
+            ball.opacity = Float(departing > 0 ? departing/0.68 : (inSession ? 1 : min(1,max(0,17-age))))
             thread.opacity = ball.opacity
             CATransaction.commit()
         } else {
@@ -316,6 +372,7 @@ final class PlayBall {
                 scene.addChild(sprite)
                 fallback = sprite
             }
+            fallback?.alpha = departing > 0 ? departing/0.68 : 1
             fallback?.position = point
             fallback?.zRotation = spin
         }
@@ -340,7 +397,7 @@ final class PlayBall {
     }
 
     func bat(direction: CGFloat, in scene: SnowScene) {
-        guard active else { return }
+        guard active, !resting else { return }
         if toy == .balloon {
             hits += 1
             pop(in:scene)

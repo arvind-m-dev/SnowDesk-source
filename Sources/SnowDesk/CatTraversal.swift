@@ -7,16 +7,39 @@ final class PetViewport: SCNView {
     override var acceptsFirstResponder: Bool { false }
 }
 
+/// Desktop distances are points. A jump has one downward acceleration,
+/// regardless of energy, frame rate or cat size. Energy affects the push-off.
+struct CatFlight {
+    static let gravity: CGFloat = 1820
+    let duration: CGFloat
+    let rise: CGFloat
+    let descentSpeed: CGFloat
+    let launchSpeed: CGFloat
+
+    init(height: CGFloat, clearance: CGFloat) {
+        let g = Self.gravity
+        launchSpeed = sqrt(2*g*(max(0,height)+max(0,clearance)))
+        descentSpeed = sqrt(2*g*(max(0,-height)+max(0,clearance)))
+        let seconds = (launchSpeed+descentSpeed)/g
+        // A flush ledge with no overhead room is a step across the seam.
+        duration = max(0.12,seconds)
+        rise = g*seconds*seconds/8
+    }
+
+    func offset(_ u: CGFloat) -> CGFloat { 4*rise*u*(1-u) }
+    func velocity(_ u: CGFloat) -> CGFloat { launchSpeed-(launchSpeed+descentSpeed)*u }
+}
+
 /// World positions live in the host screen's point coordinates. Only the model uses 3D units.
 final class CatTraversal: DesktopPet {
     let profile: PetProfile
     enum Mode {
         case ball, peek, rest, stroll, follow, swipe, windUp, jump, scaleWall, pullUp, settle
         case sleep, groom, fetch, carry, tag, dash, social, stalk, stretch, roll, shake
-        case approach, ascend, descend, observe, yarn, dig, sniff, openBox, openTab, cling
+        case descend, observe, dig, sniff, cling
     }
     enum Intent {
-        case play, company, dig, bird, window, branch, box, openBox, tab, dock, edge, steal, descend
+        case play, company, dig, bird, tab, steal, descend
         case roam, hop, groom, stretch, sniff, nap, look
     }
     private var life: CatLife
@@ -32,12 +55,25 @@ final class CatTraversal: DesktopPet {
     private var nextScrape: CGFloat = 0
     private var retreatY: CGFloat?
     private var wantsRetreat = false
-    private var nextTab: CGFloat = 0
     private(set) var mode: Mode = .peek
     private(set) var position: CGPoint = .zero
     private let model: FelineModel
     private let placement = SCNNode()
-    private let shadow: SKSpriteNode
+    private weak var motionView: CatMotionView?
+    private let facing = SCNNode()
+    private let shadow = SCNNode()
+    private static let contact = Tex.make(64,16) { context, bounds in
+        context.scaleBy(x:1,y:0.25)
+        Tex.radial(context,CGRect(x:0,y:0,width:64,height:64),
+                   [.black,NSColor.black.withAlphaComponent(0.42),NSColor.black.withAlphaComponent(0)],[0,0.45,1])
+    }.cgImage()
+    private var poseTimer: Timer?
+    private var displayed = FelineMotion()
+    private var segment = PoseSegment()
+    private var drawBudget = PoseBudget()
+    private var lastDraw: TimeInterval = 0
+    private var poseResponse: Float = 16
+    private(set) var poseCount = 0
     private var unit: CGFloat
     private var dragging = false
     private var pace: CGFloat = 0
@@ -60,7 +96,7 @@ final class CatTraversal: DesktopPet {
     }
     private var nextSeparation: CGFloat = 0
     private var from = CGPoint.zero, to = CGPoint.zero
-    private var arc: CGFloat = 0, duration: CGFloat = 0
+    private var flight = CatFlight(height:0,clearance:0)
     private var shelf: CatShelf?, destination: CatShelf?
     private var route: [CatShelf] = []
     private var wallGrip: WallGrip?
@@ -77,6 +113,9 @@ final class CatTraversal: DesktopPet {
     private var lastMotion: CGFloat = 0
     private var annoyedUntil: CGFloat = 0
     private var swatAt: CGFloat = 0
+    private var invitation: (point: CGPoint, expires: CGFloat)?
+    private var nextCursorRoute: CGFloat = 0
+    var swattingCursor: Bool { mode == .follow && motion.activity == .swipe }
     var annoyed: Bool { elapsed < annoyedUntil }
     var hasDestination: Bool { destination != nil }
     var standingOn: CGWindowID? { shelf?.id }
@@ -86,7 +125,18 @@ final class CatTraversal: DesktopPet {
     func tease(at point: CGPoint, in scene: SnowScene) -> Bool {
         guard scene.cursorPlayEnabled, !dragging, toy == nil, !hidden else { return false }
         let center = scene.animalStage.motion?.displayedFoot(of:placement) ?? position
-        guard abs(point.x-center.x) <= unit, point.y >= center.y, point.y <= center.y+2.1*unit else { return false }
+        guard abs(point.x-center.x) <= unit, point.y >= center.y, point.y <= center.y+2.1*unit else {
+            // A click elsewhere only arms a short upward gesture. A normal
+            // click, small movement, or horizontal drag leaves the cat alone.
+            invitation = (point,elapsed+1.4)
+            return false
+        }
+        pursueCursor(scene)
+        return true
+    }
+
+    private func pursueCursor(_ scene: SnowScene) {
+        for case let cat as CatTraversal in scene.pets { cat.invitation = nil }
         if let other = scene.cursorFollower, other !== self {
             other.annoyedUntil = 0
             if other.mode == .follow { other.enter(.rest) }
@@ -94,11 +144,15 @@ final class CatTraversal: DesktopPet {
         if scene.playBall.player === self { scene.playBall.clear() }
         endPair()
         scene.cursorFollower = self
-        annoyedUntil = elapsed + .random(in:4.5...7)
-        swatAt = elapsed
-        life.react(.frisky,at:elapsed,duration:7)
-        if !inFlight { enter(.follow) }
-        return true
+        annoyedUntil = elapsed + 8
+        nextCursorRoute = elapsed
+        swatAt = elapsed-1
+        life.react(.frisky,at:elapsed,duration:8)
+        if !inFlight {
+            destination = nil
+            startled = false
+            enter(.follow)
+        }
     }
     private var gaze: CGPoint?
     private var hidden = false
@@ -112,21 +166,35 @@ final class CatTraversal: DesktopPet {
         life = CatLife(profile)
         unit = profile.catUnit
         model = FelineModel(festive: profile.festive, id: profile.id)
-        placement.addChildNode(model.body)
+        // Mirror the whole pose, including the head rotation. A negative scale on
+        // the rotating body used to turn the left-facing cat away from its partner.
+        placement.addChildNode(facing)
+        facing.addChildNode(model.body)
         placement.simdScale = V3(repeating:Float(unit))
         scene.animalStage.addCat(placement)
-        shadow = SKSpriteNode(texture: Tex.glow, size: CGSize(width:unit*1.82,height:unit*0.26))
-        shadow.color = .black
-        shadow.colorBlendFactor = 1
-        shadow.zPosition = 69
-        scene.addChild(shadow)
+        motionView = scene.animalStage.motion
+        // The contact shadow belongs to the same moving viewport as the
+        // paws. A separate SpriteKit shadow would lead by a simulation tick.
+        let plane = SCNPlane(width:1.38,height:0.135)
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = Self.contact
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+        shadow.geometry = plane
+        shadow.simdPosition = V3(0,0.018,-0.5)
+        shadow.opacity = 0.21
+        placement.addChildNode(shadow)
         recolor()
         call(scene)
         // Opt-in entrance preview. Resume autonomous play after the last pass.
         if CommandLine.arguments.contains("--cat-run"), scene.effect(of:CatTraversal.self) == nil {
             previewRuns(CommandLine.arguments.contains("--three-passes") ? 3 : 1,in:scene)
         }
+        stopPlayback()
+        displayed = motion
         model.pose(motion)
+        motionView?.changed(placement)
         place()
     }
 
@@ -135,12 +203,12 @@ final class CatTraversal: DesktopPet {
         model.black.diffuse.contents = base
         model.stripe.diffuse.contents = base.blended(withFraction:0.38,of:.black) ?? base
         model.coat.diffuse.contents = base.blended(withFraction:0.12,of:.white) ?? base
+        motionView?.changed(placement)
     }
 
     func resize() {
         unit = profile.catUnit
         placement.simdScale = V3(repeating:Float(unit))
-        shadow.size = CGSize(width:unit*1.82,height:unit*0.26)
         place()
     }
 
@@ -164,6 +232,7 @@ final class CatTraversal: DesktopPet {
         endPair()
         if scene.playBall.player === self { scene.playBall.clear() }
         annoyedUntil = 0
+        invitation = nil
         dragging = true
         placement.name = "dragging"
         returnToy()
@@ -172,7 +241,10 @@ final class CatTraversal: DesktopPet {
         destination = nil
         position = CGPoint(x:clamp(point.x,scene),y:max(0,min(point.y,scene.size.height-scene.safeTop-2*unit)))
         motion.activity = .leap
+        stopPlayback()
+        displayed = motion
         model.pose(motion)
+        motionView?.changed(placement)
         place()
     }
 
@@ -182,7 +254,7 @@ final class CatTraversal: DesktopPet {
         endPair()
         returnToy()
         placement.removeFromParentNode()
-        shadow.removeFromParent()
+        stopPlayback()
     }
 
     func call(_ scene: SnowScene) {
@@ -221,8 +293,7 @@ final class CatTraversal: DesktopPet {
             visit = nil
             if next != .dash && next != .tag { partner = nil }
         }
-        if next == .ascend { planRetreat(toward:to.y) }
-        if ![.stroll,.follow,.fetch,.carry,.approach,.dash,.tag,.stalk,.ball].contains(next) { pace = 0 }
+        if ![.stroll,.follow,.fetch,.carry,.dash,.tag,.stalk,.ball].contains(next) { pace = 0 }
         if ![.windUp,.jump,.scaleWall,.cling,.pullUp,.descend].contains(next) { wallGrip = nil }
         mode = next
         age = 0
@@ -230,7 +301,7 @@ final class CatTraversal: DesktopPet {
         case .sleep: activityTime = .random(in:14...64)
         case .stretch: activityTime = .random(in:1.1...2.2)
         case .groom: activityTime = .random(in:1.8...5.6)
-        case .yarn, .roll: activityTime = .random(in:1.5...4)
+        case .roll: activityTime = .random(in:1.5...4)
         case .dig: nextScrape = 0.14; activityTime = .random(in:1.1...2.9)
         case .sniff: activityTime = .random(in:0.8...2.1)
         case .cling: activityTime = .random(in:0.18...0.72)
@@ -253,7 +324,7 @@ final class CatTraversal: DesktopPet {
         return scene.ground.height(at: c)
     }
 
-    private var inFlight: Bool { [.windUp,.jump,.scaleWall,.pullUp,.cling,.yarn,.ascend,.descend].contains(mode) }
+    private var inFlight: Bool { [.windUp,.jump,.scaleWall,.pullUp,.cling,.descend].contains(mode) }
     private func clamp(_ x: CGFloat, _ scene: SnowScene) -> CGFloat {
         let margin = min(scene.size.width*0.25,unit*1.12)
         return max(margin,min(scene.size.width-margin,x))
@@ -261,10 +332,18 @@ final class CatTraversal: DesktopPet {
 
     private func place() {
         let point = V3(Float(position.x),Float(position.y),0)
-        if placement.simdPosition != point { placement.simdPosition = point }
-        if model.body.simdScale.x != Float(direction) { model.body.simdScale.x = Float(direction) }
-        shadow.position = CGPoint(x:position.x,y:position.y+2)
-        shadow.alpha = inFlight ? 0 : 0.32
+        if motionView?.moveViewport(placement,to:point) != true, placement.simdPosition != point {
+            placement.simdPosition = point
+        }
+        if facing.simdScale.x != Float(direction) {
+            facing.simdScale.x = Float(direction)
+            motionView?.changed(placement)
+        }
+        let airborne = inFlight || dragging || hidden
+        if shadow.isHidden != airborne {
+            shadow.isHidden = airborne
+            motionView?.changed(placement)
+        }
         toy?.position = CGPoint(x:position.x+direction*unit*(mode == .roll ? 0.29 : 0.91),y:position.y+unit*(mode == .roll ? 1.18 : 0.88))
     }
 
@@ -280,15 +359,12 @@ final class CatTraversal: DesktopPet {
         let previous = pace
         pace += max(-35*dt,min(29*dt,desired-pace))
         let gallop = pace > 3.2
-        let blend = FelineMotion.runWeight(Float(pace))
         motion.pace = Float(pace)
-        // Integrate travel in points per second. Only the sampled leg phase
-        // is bandwidth-limited on a slow display.
-        let cycle: CGFloat = 1.04+1.64*CGFloat(blend)
+        // Preserve the complete distance, including long low-rate frames.
+        let cycle = CGFloat(FelineMotion.strideLength(pace:Float(pace)))
         var distance = min(abs(dx),dt*unit*(previous+pace)*0.5*agility*tempo)
         let delta = direction*distance
         if var ledge = shelf {
-            guard !ledge.isProp else { return true }
             let next = min(ledge.bounds.upperBound,max(ledge.bounds.lowerBound,ledge.localX+delta))
             guard next != ledge.localX else { return true }
             distance = abs(next-ledge.localX)
@@ -300,28 +376,28 @@ final class CatTraversal: DesktopPet {
             position.x += delta
             position.y = ground(position.x,scene)
         }
-        motion.stride += Float(min(0.43,distance/(unit*cycle)))*2 * .pi
+        motion.stride += Float(distance/(unit*cycle))*2 * .pi
         motion.activity = toy != nil ? .carry : (gallop ? .run : .walk)
         motion.speed = gallop ? 1 : 0.4
         return abs(dx) <= distance
     }
 
-    /// Pick exposed windows only. A long climb approaches the nearer edge before hooking both paws over it.
+    /// A window can support a climb, but only a live tab can be the destination.
     @discardableResult
-    func explore(_ scene: SnowScene, dock: Bool = false, near quarry: CGPoint? = nil) -> Bool {
-        guard !inFlight else { return false }
+    func explore(_ scene: SnowScene, near quarry: CGPoint? = nil) -> Bool {
+        guard !scene.individualTabs.isEmpty, !inFlight else { return false }
         let occupied = scene.pets.compactMap { pet -> CGPoint? in
             guard let cat = pet as? CatTraversal, cat !== self else { return nil }
             return cat.destination?.point(scene) ?? cat.position
         }
         let path = CatRoutes.path(in:scene,from:position,on:shelf,unit:unit,
-                                  confidence:life.confidence,dock:dock,near:quarry,occupied:occupied)
+                                  confidence:life.confidence,dock:false,near:quarry,occupied:occupied,
+                                  cursor:(annoyed || mode == .follow) && quarry != nil)
         guard let ledge = path.first, let point = ledge.point(scene) else { return false }
         destination = ledge
         route = Array(path.dropFirst())
-        let side: CGFloat = ledge.isProp ? (point.x > position.x ? 1 : -1) :
-            (ledge.localX == ledge.bounds.upperBound ? -1 : 1)
-        if let owner = ledge.tabOwner, let wall = scene.windows[owner], point.y-position.y > unit*4.8 {
+        let side: CGFloat = ledge.localX == ledge.bounds.upperBound ? -1 : 1
+        if let wall = scene.windows[ledge.tabOwner], point.y-position.y > unit*4.8 {
             let left = point.x < wall.rect.midX
             goal = clamp(left ? wall.rect.minX-1.4*unit : wall.rect.maxX+1.4*unit,scene)
         } else { goal = clamp(point.x-side*unit*1.83,scene) }
@@ -330,8 +406,19 @@ final class CatTraversal: DesktopPet {
         return true
     }
 
-    func goClimbing(_ scene: SnowScene) {
-        if !explore(scene) { call(scene) }
+    @discardableResult
+    func crossWindow(_ scene: SnowScene, toward pointer: CGPoint? = nil) -> Bool {
+        guard let shelf, !inFlight, !startled else { return false }
+        let others = scene.pets.compactMap { pet -> CGPoint? in
+            guard let cat = pet as? CatTraversal, cat !== self else { return nil }
+            return cat.destination?.point(scene) ?? cat.position
+        }
+        guard let hop = CatRoutes.crossing(in:scene,from:shelf,unit:unit,occupied:others,toward:pointer) else { return false }
+        route.removeAll()
+        destination = hop.landing
+        goal = hop.takeoff
+        enter(.stroll)
+        return true
     }
 
     private func jumpDown(_ scene: SnowScene) {
@@ -344,7 +431,12 @@ final class CatTraversal: DesktopPet {
     }
 
     private func launch(_ scene: SnowScene) {
-        let pt = destination?.point(scene) ?? CGPoint(x:goal,y:ground(goal,scene))
+        // A disappearing target cancels takeoff. The floor is only a
+        // fallback for a descent from a tab or a gravity-driven fall.
+        guard destination != nil || shelf != nil else { enter(.rest); return }
+        let landing = destination?.point(scene)
+        if destination != nil && landing == nil { enter(.rest); return }
+        let pt = landing ?? CGPoint(x:goal,y:ground(goal,scene))
         direction = pt.x >= position.x ? 1 : -1
         from = position
         let rise = pt.y-position.y
@@ -365,10 +457,13 @@ final class CatTraversal: DesktopPet {
     struct WallGrip {
         let x, bottom, facing, edge: CGFloat
 
-        init?(_ wall: CGRect, landing: CGPoint, unit: CGFloat, width: CGFloat) {
+        init?(_ wall: CGRect, landing: CGPoint, unit: CGFloat, width: CGFloat, tabInset: Bool = false) {
             let inward: CGFloat = landing.x < wall.midX ? 1 : -1
             edge = inward > 0 ? wall.minX : wall.maxX
-            guard edge >= 0, edge <= width, abs(landing.x-edge) <= 1.5*unit,
+            // Reach an inset first tab from the real window edge without
+            // inserting a helper platform over the title bar.
+            let reach = tabInset ? min(160,max(136,7*unit)) : 1.5*unit
+            guard edge >= 0, edge <= width, abs(landing.x-edge) <= reach,
                   landing.y <= wall.maxY+unit, landing.y > wall.minY else { return nil }
             bottom = wall.minY
             let margin = 0.55*unit
@@ -408,25 +503,19 @@ final class CatTraversal: DesktopPet {
     }
 
     private func gripFor(_ shelf: CatShelf, _ point: CGPoint, _ scene: SnowScene) -> WallGrip? {
-        guard !shelf.isProp, let wall = scene.windows[shelf.tabOwner ?? shelf.id],
+        guard let wall = scene.windows[shelf.tabOwner],
               wall.visible else { return nil }
-        return WallGrip(wall.rect,landing:point,unit:unit,width:scene.size.width)
+        return WallGrip(wall.rect,landing:point,unit:unit,width:scene.size.width,tabInset:true)
     }
 
     /// Compute time to apex and time to landing separately. The interpolated
     /// parabola has a constant downward acceleration, including high drops.
     private func planJump(_ scene: SnowScene, lift: CGFloat) {
-        let gravity = max(1320,unit*66)
         let space = max(0,scene.size.height-scene.safeTop-unit*2.08-max(from.y,to.y))
-        let rise = startled ? 0 : min(space,unit*lift + abs(to.x-from.x)*0.075)
-        let peak = max(from.y,to.y)+rise
-        let up = sqrt(2*(peak-from.y)/gravity)
-        let down = sqrt(2*(peak-to.y)/gravity)
-        // Scale traversal time while preserving the arc and exact landing point.
-        // A startled drop still uses gravity alone.
-        duration = max(0.16,(up+down)/(startled ? 1 : sqrt(tempo)))
-        arc = gravity*(up+down)*(up+down)/8
-        landingForce = min(1,down*1.65)
+        let effort = unit*lift*tempo + abs(to.x-from.x)*0.065
+        let clearance = startled ? 0 : min(space,effort)
+        flight = CatFlight(height:to.y-from.y,clearance:clearance)
+        landingForce = min(1,flight.descentSpeed/1050)
     }
 
     private func landingBelow(x: CGFloat,scene: SnowScene) -> CatShelf? {
@@ -470,7 +559,7 @@ final class CatTraversal: DesktopPet {
 
     private func planRetreat(toward y: CGFloat) {
         retreatY = nil
-        guard y-position.y > unit*3 else { return }
+        guard !annoyed, y-position.y > unit*3 else { return }
         wantsRetreat = CGFloat.random(in:0...1) < (profile.isKitten ? 0.46 : 0.34) - 0.22*life.confidence
         if wantsRetreat || Bool.random() {
             retreatY = position.y+(y-position.y)*CGFloat.random(in:0.32...0.72)
@@ -504,7 +593,7 @@ final class CatTraversal: DesktopPet {
             let contact = mode == .jump || mode == .windUp ? to.y : position.y
             guard let destination, let pt, let live = gripFor(destination,pt,scene),
                   live.supports(grip,at:contact,unit:unit), contact <= pt.y+unit*0.4,
-                  live.exposed(in:scene,owner:destination.tabOwner ?? destination.id,
+                  live.exposed(in:scene,owner:destination.tabOwner,
                                from:contact,to:min(pt.y,contact+unit*1.5)) else {
                 fall(scene)
                 return
@@ -537,49 +626,53 @@ final class CatTraversal: DesktopPet {
             if age > activityTime {
                 if wantsRetreat { springBack(scene) }
                 else if destination != nil { enter(.scaleWall) }
-                else { enter(.ascend); retreatY = nil }
+                else { fall(scene) }
             }
-        case .ascend, .descend:
+        case .descend:
             let distance = Self.climbDistance(age:age,dt:dt,speed:4.4*unit*tempo,
                                               pulse:0.85/4.4,frequency:15)
             let oldY = position.y
             let floor = ground(position.x,scene)
             let bottom = destination == nil ? floor : max(floor,to.y)
-            position.y = mode == .ascend ? min(to.y,oldY+distance) : max(bottom,oldY-distance)
+            position.y = max(bottom,oldY-distance)
             let travel = position.y-oldY
             motion.activity = .climb
-            motion.stride += Float(min(0.39,max(-0.39,travel/(unit*1.32))))*2 * .pi
+            motion.stride += Float(travel/(unit*1.32))*2 * .pi
             gaze = CGPoint(x:position.x+direction*unit,y:position.y+2*unit)
-            if mode == .ascend { pauseOnWall() }
-            if mode == .ascend && position.y >= to.y {
-                if Bool.random() { enter(.yarn) } else { springBack(scene) }
-            }
             if mode == .descend && position.y <= floor {
                 destination = nil
                 land(scene)
             } else if mode == .descend && destination != nil && position.y <= to.y {
                 fall(scene)
             }
-        case .yarn:
-            motion.activity = .yarn
-            gaze = nil
-            position.y = to.y+unit*0.07*sin(age*4)
-            if age > activityTime { enter(.descend) }
         case .windUp:
             motion.activity = .crouch
             gaze = pt ?? to
-            if let shelf, shelf.point(scene) == nil { fall(scene); return }
+            if let shelf {
+                guard let current = shelf.point(scene) else { fall(scene); return }
+                if hypot(current.x-from.x,current.y-from.y) > unit*0.5 ||
+                   (pt.map { hypot($0.x-to.x,$0.y-to.y) > unit } == true && !climbing) {
+                    position = current
+                    enter(.rest)
+                    return
+                }
+            }
             motion.progress = Float(min(1,age/activityTime))
             if age > activityTime { shelf = nil; enter(.jump) }
         case .jump:
-            let u = min(1,age/duration)
+            let u = min(1,age/flight.duration)
             if !climbing, let p = pt { to = p }
             position.x = from.x + (to.x-from.x)*u
-            position.y = from.y + (to.y-from.y)*u + 4*arc*u*(1-u)
+            position.y = from.y + (to.y-from.y)*u + flight.offset(u)
+            // Restore the curvature between the two samples used by the compositor.
+            let interval = u-max(0,(age-dt)/flight.duration)
+            scene.animalStage.motion?.trackArc(placement,rise:flight.rise*interval*interval)
             motion.activity = .leap
             motion.progress = Float(u)
             motion.backward = (to.x-from.x)*direction < 0
-            motion.tilt = Float(max(-1,min(1,(to.y-from.y+4*arc*(1-2*u))/(3*unit))))
+            let horizontal = abs(to.x-from.x)/flight.duration
+            motion.tilt = Float(tanh(flight.velocity(u)/max(440,horizontal)))
+            motion.speed = Float(landingForce)
             gaze = pt ?? to
             if u >= 1 {
                 if climbing, let pt {
@@ -595,7 +688,7 @@ final class CatTraversal: DesktopPet {
                                             pulse:0.34,frequency:18)
             let amount = min(travel,max(0,pt.y-unit*1.22-position.y))
             position.y += amount
-            motion.stride += Float(min(0.39,amount/(unit*1.32)))*2 * .pi
+            motion.stride += Float(amount/(unit*1.32))*2 * .pi
             pauseOnWall()
             if position.y >= pt.y-unit*1.22 {
                 from = position
@@ -606,12 +699,13 @@ final class CatTraversal: DesktopPet {
             let u = min(1,age/0.45)
             motion.activity = u < 0.44 ? .catchEdge : .leap
             motion.tilt = Float(1-u)
+            motion.progress = Float(u)
             // Transfer weight after the shoulders clear the lip and brake
             // before touchdown instead of accelerating into the final pose.
             let shift = u*u
             position.x = from.x + (pt.x-from.x)*shift*(3-2*u)
             position.y = from.y + (pt.y-from.y)*(1-(1-u)*(1-u)) + 0.28*unit*sin(u * .pi)
-            if u >= 1 { land(scene) }
+            if u >= 1 { landingForce = 0.12; land(scene) }
         default: break
         }
     }
@@ -638,7 +732,6 @@ final class CatTraversal: DesktopPet {
     private func scatter(_ scene: SnowScene) {
         guard elapsed > nextPuff else { return }
         nextPuff = elapsed+0.45
-        if shelf?.isProp == true { return }
         let pile = shelf.flatMap { scene.windows[$0.id]?.pile } ?? scene.ground!
         let x = shelf?.localX ?? position.x
         guard let c = pile.column(forLocalX:x), pile.height(at:c) > 0.8 else { return }
@@ -648,37 +741,10 @@ final class CatTraversal: DesktopPet {
         }
     }
 
-    @discardableResult
-    func visitProp(_ scene: SnowScene, gift: Bool) -> Bool {
-        guard shelf == nil, !inFlight, toy == nil, !dragging else { return false }
-        let others = scene.pets.compactMap { $0 as? CatTraversal }.filter { $0 !== self }
-        let choices: [CatShelf]
-        if gift {
-            choices = scene.effects.compactMap { effect in
-                guard let box = effect as? PresentEffect,
-                      !others.contains(where: { $0.destination?.gift === box || $0.shelf?.gift === box }) else { return nil }
-                return CatShelf(id:0,localX:0,bounds:0...0,gift:box)
-            }
-        } else {
-            choices = scene.treeTargets.compactMap { point in
-                guard !others.contains(where:{ $0.destination?.branch == point || $0.shelf?.branch == point }) else { return nil }
-                return CatShelf(id:0,localX:0,bounds:0...0,branch:point)
-            }
-        }
-        for choice in choices.shuffled() {
-            guard let p = choice.point(scene), p.y > position.y+5,
-                  p.y < scene.size.height-scene.safeTop-unit*2.3 else { continue }
-            destination = choice
-            let side: CGFloat = p.x < scene.size.width/2 ? 1 : -1
-            goal = clamp(p.x+side*unit*2.1,scene)
-            enter(.stroll)
-            return true
-        }
-        return false
-    }
-
     private var pawTime: CGFloat = 0
     private var tapped = false
+    private var watchingToy = true
+    private var turnDelay: CGFloat = 0
     var canChaseBall: Bool {
         !previewing && !hidden && !dragging && shelf == nil && destination == nil && toy == nil &&
             (mode == .rest || mode == .observe || mode == .stroll)
@@ -686,6 +752,10 @@ final class CatTraversal: DesktopPet {
 
     func beginChase() {
         enter(.ball)
+        pace = 0
+        tapped = false
+        watchingToy = true
+        turnDelay = 0
         pawTime = 0
     }
 
@@ -715,18 +785,39 @@ final class CatTraversal: DesktopPet {
             }
             return
         }
-        direction = dx >= 0 ? 1 : -1
+        // Keep facing the toy through tiny bounces and wait for a real crossing.
+        turnDelay = max(0,turnDelay-dt)
+        if !ball.resting && dx*direction < -unit*0.56 && turnDelay == 0 {
+            direction *= -1
+            turnDelay = 0.32
+            pace = 0
+        }
+        if ball.resting || age < 0.34 || height > 3.2*unit {
+            motion.activity = .watch
+            pace = 0
+            watchingToy = true
+            return
+        }
         if abs(dx) < unit*1.25 && height < 1.1*unit {
+            watchingToy = true
+            pace = 0
             pawTime = 0.43
             tapped = false
             motion.activity = .crouch
             motion.progress = 0.85
-        } else if age < 0.32 || abs(dx) < unit*0.97 {
-            motion.activity = .watch
         } else {
-            let lead = max(-unit,min(unit,ball.velocity.dx*0.18))
+            let lead = max(-unit,min(unit,ball.velocity.dx*0.15))
             let aim = clamp(ball.point.x+lead-direction*unit*0.82,scene)
-            _ = step(to:aim,run:abs(dx)>unit*2.5,dt:dt,scene:scene)
+            let gap = (aim-position.x)*direction
+            // Separate stop and restart thresholds prevent a watch/run oscillation.
+            if gap < (watchingToy ? 0.34 : 0.12)*unit {
+                watchingToy = true
+                pace = 0
+                motion.activity = .watch
+            } else {
+                watchingToy = false
+                _ = step(to:aim,run:abs(dx)>unit*2.5,dt:dt,scene:scene)
+            }
         }
     }
 
@@ -748,7 +839,9 @@ final class CatTraversal: DesktopPet {
             cat.initiator = cat === self
             cat.partner = cat === self ? other : self
             cat.direction = cat === self ? side : -side
-            let distance: CGFloat = kind == .wrestle ? 0.91 : kind == .wash ? 0.67 : 0.51
+            // Leave room for the larger kitten head and the reach of each forepaw.
+            let distance: CGFloat = (kind == .wrestle ? 0.95 : kind == .wash ? 0.855 : 0.745)
+                + (cat.profile.isKitten ? 0.065 : 0)
             cat.goal = middle - cat.direction*cat.unit*distance
             cat.visit = invitation
             cat.enter(.social)
@@ -793,7 +886,12 @@ final class CatTraversal: DesktopPet {
         switch pair.kind {
         case .wrestle:
             motion.activity = .wrestle
-            motion.progress = (phase/0.74).truncatingRemainder(dividingBy:1)
+            // Take turns reaching. Only one cat extends its paws at a time.
+            let beat = t/0.54
+            let myTurn = (Int(beat)%2 == 0) == initiator
+            motion.age = Float(Int(beat)/2)*0.74 + 0.01
+            motion.tilt = myTurn ? 0 : Float(sin(.pi*beat.truncatingRemainder(dividingBy:1)))
+            motion.progress = myTurn ? Float(beat.truncatingRemainder(dividingBy:1)) : 0
         case .wash:
             motion.activity = ((Int(t/1.36)%2 == 0) == initiator) ? .lick : .nuzzle
         case .cuddle: motion.activity = .nuzzle
@@ -839,8 +937,7 @@ final class CatTraversal: DesktopPet {
             } else if gap < unit*2.4 {
                 direction = side
                 enter(.swipe)
-                other.goal = other.clamp(position.x+side*unit*1.25,scene)
-                other.launch(scene)
+                other.enter(.swipe)
             } else {
                 _ = step(to:goal,run:true,dt:dt,scene:scene)
             }
@@ -863,49 +960,68 @@ final class CatTraversal: DesktopPet {
             let dx = scene.cursor.x-position.x
             gaze = scene.cursor
             if abs(dx) > unit*0.2 { direction = dx > 0 ? 1 : -1 }
+            if age < 0.18 { motion.activity = .crouch; return }
+            let canPlan = elapsed >= nextCursorRoute
+            // Prefer a reachable neighboring tab over a drop to the floor.
+            if let shelf, let w = scene.windows[shelf.id],
+               !shelf.bounds.contains(scene.cursor.x-w.rect.minX), canPlan {
+                nextCursorRoute = elapsed+0.45
+                if crossWindow(scene,toward:scene.cursor) {
+                    annoyedUntil = max(annoyedUntil,elapsed+10)
+                    return
+                }
+            }
             if shelf != nil && scene.cursor.y < position.y-2*unit {
                 jumpDown(scene)
-            } else if age < 0.18 {
-                motion.activity = .crouch
-            } else if range < 1.8*unit || elapsed-swatAt < 0.32 {
-                if elapsed-swatAt > 0.55 { swatAt = elapsed }
+            } else if abs(dx) < 1.35*unit && range < (shelf == nil ? 1.85*unit : 90) {
+                if elapsed-swatAt > 0.78 { swatAt = elapsed }
+                if elapsed-swatAt > 0.38 { return }
                 motion.activity = .swipe
                 motion.progress = Float(min(1,(elapsed-swatAt)/0.38))
-            } else if abs(dx) > unit*0.82 {
+            } else {
+                if canPlan && scene.cursor.y > position.y+2.3*unit {
+                    nextCursorRoute = elapsed+0.45
+                    if explore(scene,near:scene.cursor) {
+                        // Include the approach run, wall climb and ledge run.
+                        let budget = scene.size.width/(unit*5) + scene.size.height/max(104,unit*6.4)
+                        annoyedUntil = max(annoyedUntil,elapsed+min(45,budget+6))
+                        return
+                    }
+                }
+                guard abs(dx) > unit*0.82 else { pace = 0; return }
                 let x = CursorPlay.aim(scene.cursor,velocity:scene.cursorVel,unit:unit)
                 _ = step(to:clamp(x-direction*unit*0.65,scene),run:true,dt:dt,scene:scene)
             }
             return
         }
-        guard scene.cursorPlayEnabled, cursorPlay.interested(at:elapsed) else {
+        guard scene.cursorPlayEnabled, scene.cursorInside, cursorPlay.interested(at:elapsed) else {
             enter(.rest)
             return
         }
         let point = scene.cursor
         gaze = point
         let dx = point.x-position.x
-        if abs(dx) > 0.55*unit { direction = dx > 0 ? 1 : -1 }
-        guard age >= cursorPlay.reaction else { return }
-        let aim = CursorPlay.aim(point,velocity:scene.cursorVel,unit:unit)
         let side: CGFloat = dx > 0 ? 1 : -1
-        let target = clamp(aim-side*unit*0.85,scene)
-        if range < 1.4*unit {
+        if abs(dx) > 0.55*unit { direction = side }
+        guard age >= cursorPlay.reaction else { return }
+        if elapsed >= nextCursorRoute && !scene.individualTabs.isEmpty {
+            nextCursorRoute = elapsed+0.45
+            if let shelf, let w = scene.windows[shelf.id],
+               !shelf.bounds.contains(point.x-w.rect.minX), crossWindow(scene,toward:point) { return }
+            if point.y > position.y+2.3*unit, explore(scene,near:point) { return }
+        }
+        if shelf != nil && point.y < position.y-2*unit {
+            jumpDown(scene)
+        } else if range < 1.4*unit {
             enter(.swipe)
-        } else if cursorPlay.pounce && shelf == nil && abs(dx) > 1.6*unit &&
-                    range < 3.4*unit && point.y < position.y+1.8*unit {
-            goal = target
-            launch(scene)
         } else if abs(dx) < 1.2*unit {
-            // Only climb if the pointer is actually near an exposed surface.
-            if age > 0.8 && point.y > position.y+2.6*unit {
-                if !explore(scene,near:point) && !explore(scene,dock:true,near:point) {
-                    enter(.rest)
-                }
-            }
-        } else if (target-position.x)*side > 0 {
-            if step(to:target,run:range>unit*4,dt:dt,scene:scene), shelf != nil,
-               point.y < position.y-unit && abs(dx) > 2*unit {
-                jumpDown(scene)
+            // Watch vertically from the floor when there is no tab to climb.
+            pace = 0
+        } else {
+            let aim = CursorPlay.aim(point,velocity:scene.cursorVel,unit:unit)
+            let target = clamp(aim-side*unit*0.85,scene)
+            if (target-position.x)*side > 0 {
+                _ = step(to:target,run:abs(dx)>unit*4,dt:dt,scene:scene)
             }
         }
     }
@@ -913,10 +1029,85 @@ final class CatTraversal: DesktopPet {
     func chaseVisitor(_ node: SKNode) {
         guard canChaseBall else { return }
         bird = node
+        animationClock = 0
+        nextMouseStrike = 0
+        mouseStrike = -1
+        mouseLead = 0
         enter(.stalk)
     }
 
+    private var nextMouseStrike: CGFloat = 0
+    private var mouseStrike: CGFloat = -1
+    private var mouseLead: CGFloat = 0
+
+    private func chaseMouse(_ point: CGPoint, plan: CatVisitors.Pursuit, in scene: SnowScene, dt: CGFloat) {
+        gaze = point
+        let dx = point.x-position.x
+        if plan.entering || plan.leaving {
+            motion.activity = plan.entering ? .crouch : .watch
+            direction = dx >= 0 ? 1 : -1
+            pace = 0
+            return
+        }
+        if age-mouseStrike < 0.35 {
+            motion.activity = .swipe
+            motion.progress = Float((age-mouseStrike)/0.35)
+            return
+        }
+        let timing = plan.style.timing
+        let side: CGFloat = dx > 0 ? 1 : -1
+        // Ease through turns and role changes instead of flipping the aim
+        // across the mouse in a single frame. Kittens commit a little earlier.
+        let anticipation = timing.lead * (profile.isKitten ? 0.82 : 1.0)
+        var offset = plan.intercept ? plan.speed*anticipation : -side*unit*0.84
+        var hold = false
+        var sprint = timing.run*(profile.isKitten ? 0.8:1.05)
+        switch plan.style {
+        case .burst:
+            // Gather briefly between short sprints.
+            hold = age.truncatingRemainder(dividingBy:2.15) > 1.79
+        case .shadow:
+            // Trail just out of reach, closing in when the mouse turns.
+            if dx*plan.speed > 0 { offset = -side*unit*2.45 }
+            else { sprint = 1.25 }
+        case .feint:
+            // Step back from an oncoming mouse, then dart in after it.
+            if dx*plan.speed < 0 && abs(dx) < unit*4.2 && abs(dx) > unit*1.9 {
+                offset = -dx-side*unit*0.95
+                sprint = 3.5
+            }
+        case .counter:
+            if dx*plan.speed < 0 && abs(dx) < unit*6 { hold = true }
+            else { offset = plan.speed*anticipation; sprint = 1.2 }
+        default: break
+        }
+        mouseLead += (offset-mouseLead)*(1-exp(-dt*9))
+        var x = point.x + mouseLead
+        if let other = plan.other {
+            let clearance = unit*2.35
+            x = position.x < other.x ? min(x,other.x-clearance) : max(x,other.x+clearance)
+        }
+        if abs(dx) < unit*1.72 && age >= nextMouseStrike {
+            direction = side
+            pace = 0
+            mouseStrike = age
+            nextMouseStrike = age+timing.recovery*(profile.isKitten ? 0.85:1.05)
+            motion.activity = .swipe
+        } else if hold || abs(x-position.x) < unit*0.68 ||
+                    (plan.style == .ambusher && plan.intercept && dx*plan.speed < 0 && abs(dx) < unit*5) {
+            direction = side
+            pace = 0
+            motion.activity = hold || plan.intercept ? .crouch : .watch
+        } else {
+            _ = step(to:clamp(x,scene),run:abs(x-position.x) > unit*sprint,dt:dt,scene:scene)
+        }
+    }
+
     private func chaseBird(_ scene: SnowScene, dt: CGFloat) {
+        if let bird, bird.scene === scene, let plan = scene.visitors.pursuit(for:self,target:bird) {
+            chaseMouse(bird.position,plan:plan,in:scene,dt:dt)
+            return
+        }
         guard let bird, bird.scene === scene, !bird.isHidden, age < 8 else { enter(.rest); return }
         let point = bird.position
         let dx = point.x-position.x
@@ -928,11 +1119,8 @@ final class CatTraversal: DesktopPet {
         } else if abs(dx) < unit*2.9 && abs(point.y-position.y) < unit*3.2 {
             if !scene.visitors.escape(bird) { scene.live(BirdsEffect.self)?.scatter(bird,in:scene) }
             self.bird = nil
-            if shelf != nil { direction = side; enter(.swipe) }
-            else {
-                goal = clamp(point.x+side*unit*0.7,scene)
-                launch(scene)
-            }
+            direction = side
+            enter(.swipe)
         } else if abs(dx) < unit || step(to:clamp(point.x,scene),run:true,dt:dt,scene:scene) {
             motion.activity = .watch
             if age > 2 { enter(.rest) }
@@ -954,11 +1142,11 @@ final class CatTraversal: DesktopPet {
             guard elapsed >= cooldown[intent,default:0], weight > 0 else { return }
             let bias: CGFloat
             switch intent {
-            case .window,.edge,.branch: bias = life.weight(.climbing)
+            case .tab: bias = life.weight(.climbing)
             case .bird,.steal: bias = life.weight(.hunting)
             case .play,.company: bias = life.weight(.company)
             case .dig: bias = life.weight(.digging)
-            case .roam,.box,.tab,.dock: bias = life.weight(.exploring)
+            case .roam: bias = life.weight(.exploring)
             case .nap: bias = life.mood == .sleepy ? 4 : 1
             default: bias = 1
             }
@@ -973,15 +1161,10 @@ final class CatTraversal: DesktopPet {
         if fatigue > 0.3 || elapsed-lastMotion > 55 {
             offer(.nap,0.2+3*fatigue*profile.trait("sleepiness"))
         }
-        if shelf?.gift != nil { offer(.openBox,5*curiosity) }
-        if shelf?.isProp != true {
-            if digSite(scene) != nil { offer(.dig,2.2*curiosity) }
-            if scene.live(BirdsEffect.self) != nil { offer(.bird,2.8*energy) }
-            offer(.roam,1.9)
-            if !scene.visibleWindows.isEmpty { offer(.window,2.6*energy) }
-            if PlayTab.enabled && scene.effect(of:PlayTab.self) == nil && elapsed > nextTab &&
-                position.y < scene.size.height-scene.safeTop-4*unit-40 { offer(.tab,1.35*curiosity) }
-        }
+        if digSite(scene) != nil { offer(.dig,2.2*curiosity) }
+        if scene.live(BirdsEffect.self) != nil { offer(.bird,2.8*energy) }
+        offer(.roam,1.9)
+        if !scene.individualTabs.isEmpty { offer(.tab,3.2*energy) }
         if shelf != nil {
             offer(.descend,1.1)
             offer(.hop,2.5*energy)
@@ -990,12 +1173,7 @@ final class CatTraversal: DesktopPet {
                 offer(.company,4.1)
                 offer(.play,(profile.isKitten ? 4.1 : 1.75)*energy)
             }
-            offer(.edge,1.05*energy)
-            offer(.branch,2*curiosity)
-            offer(.box,2.7*curiosity)
-            offer(.dock,2.2)
             offer(.steal,1.6*curiosity)
-            offer(.hop,1.45*energy)
         }
         for (intent,_) in choices.sorted(by:{ $0.1 < $1.1 }) {
             guard perform(intent,in:scene) else { continue }
@@ -1014,7 +1192,7 @@ final class CatTraversal: DesktopPet {
             case .sleepy: options = [.doze,.doze,.cuddle]
             case .frisky: options = [.wrestle,.wrestle,.wash]
             case .affectionate: options = [.wash,.cuddle,.doze]
-            default: options = CatVisit.Kind.allCases
+            default: options = CatVisit.Kind.allCases + [.wrestle]
             }
             return startVisit(options.randomElement()!,in:scene)
         case .play: return startTag(scene)
@@ -1029,17 +1207,7 @@ final class CatTraversal: DesktopPet {
                 enter(.stalk)
             } else if shelf == nil && explore(scene,near:node.position) { bird = node }
             else { return false }
-        case .window: return explore(scene)
-        case .dock: return explore(scene,dock:true)
-        case .branch: return visitProp(scene,gift:false)
-        case .box: return visitProp(scene,gift:true)
-        case .openBox: enter(.openBox)
-        case .tab:
-            guard PlayTab.enabled, scene.effect(of:PlayTab.self) == nil else { return false }
-            enter(.openTab)
-        case .edge:
-            goal = clamp(position.x < scene.size.width/2 ? 0 : scene.size.width,scene)
-            enter(.approach)
+        case .tab: return explore(scene)
         case .steal:
             guard elapsed-lastTheft > 45 && fetch(scene) else { return false }
             lastTheft = elapsed
@@ -1060,13 +1228,7 @@ final class CatTraversal: DesktopPet {
                 goal = w.rect.minX+(shelf.localX < mid ? shelf.bounds.upperBound : shelf.bounds.lowerBound)
             } else { goal = clamp(.random(in:0...scene.size.width),scene) }
             enter(.stroll)
-        case .hop:
-            if shelf != nil { jumpDown(scene) }
-            else {
-                let side: CGFloat = position.x < scene.size.width/2 ? 1 : -1
-                goal = clamp(position.x+side*unit*CGFloat.random(in:2.7...5.7),scene)
-                launch(scene)
-            }
+        case .hop: return crossWindow(scene)
         case .groom: enter(.groom)
         case .stretch: enter(.stretch)
         case .look: enter(.observe)
@@ -1076,7 +1238,6 @@ final class CatTraversal: DesktopPet {
     }
 
     private func digSite(_ scene: SnowScene) -> (Pile,Int)? {
-        guard shelf?.isProp != true else { return nil }
         let pile = shelf.flatMap { scene.windows[$0.id]?.pile } ?? scene.ground!
         let x = (shelf?.localX ?? position.x)+direction*unit*0.58
         guard let c = pile.column(forLocalX:x) else { return nil }
@@ -1099,28 +1260,6 @@ final class CatTraversal: DesktopPet {
         scene.spawnChunk(at:origin,vx:-direction*CGFloat.random(in:70...155),vy:.random(in:55...98))
     }
 
-    private func pawAtProp(_ scene: SnowScene) {
-        motion.activity = .swipe
-        motion.progress = Float(min(1,age/0.63))
-        if mode == .openBox {
-            if age > 0.32 {
-                if let box = shelf?.gift { _ = box.click(at:box.position,count:1,in:scene) }
-                springBack(scene)
-            }
-        } else if age > 0.3 && nextTab < elapsed && PlayTab.enabled && scene.effect(of:PlayTab.self) == nil {
-            let point = CGPoint(x:position.x+direction*unit*2.8,y:position.y+unit*0.45)
-            let tab = PlayTab(at:point,in:scene)
-            scene.add(tab)
-            nextTab = elapsed + .random(in:45...100)
-        } else if age > 0.68 {
-            if let w = scene.windows[PlayTab.id], w.visible, w.rect.width > 20, nextTab > elapsed {
-                let x = min(w.rect.width*0.8,max(w.rect.width*0.2,position.x-w.rect.minX))
-                destination = CatShelf(id:w.id,localX:x,bounds:8...(w.rect.width-8))
-                launch(scene)
-            } else { enter(.rest) }
-        }
-    }
-
     func update(dt: CGFloat,t: TimeInterval,in scene: SnowScene) -> Bool {
         if dragging { return true }
         elapsed += dt
@@ -1136,19 +1275,38 @@ final class CatTraversal: DesktopPet {
             tempo = 1 + 0.32*(profile.energyFactor-1)
             saver = Performance.current == .saver
             hidden = DesktopSurfaces.covers(scene.screenFrame,windows:scene.windowOrder)
-            placement.isHidden = hidden
-            shadow.isHidden = hidden
-            toy?.isHidden = hidden
+            if placement.isHidden != hidden { placement.isHidden = hidden }
+            if let toy, toy.isHidden != hidden { toy.isHidden = hidden }
         }
         guard !hidden else { return true }
-        if !scene.cursorPlayEnabled || !scene.cursorInside { annoyedUntil = 0 }
-        if annoyed && !inFlight && mode != .settle && mode != .follow { enter(.follow) }
-        animationClock += dt
+        if !scene.cursorPlayEnabled || !scene.cursorInside {
+            annoyedUntil = 0
+            invitation = nil
+        }
+        if let pending = invitation {
+            if elapsed > pending.expires { invitation = nil }
+            else if scene.cursor.y-pending.point.y >= 110 && toy == nil && !previewing &&
+                        scene.cursor.y > scene.size.height*0.55 {
+                let candidates = scene.pets.compactMap { $0 as? CatTraversal }.filter {
+                    $0.invitation != nil && !$0.dragging && !$0.hidden && $0.toy == nil && !$0.previewing
+                }
+                func distance(_ cat: CatTraversal) -> CGFloat {
+                    hypot(cat.position.x-pending.point.x,cat.position.y-pending.point.y)
+                }
+                if candidates.min(by:{ distance($0) < distance($1) }) === self { pursueCursor(scene) }
+            }
+        }
+        let approaching = mode == .stroll && destination != nil
+        if annoyed && !inFlight && !approaching && mode != .settle && mode != .follow { enter(.follow) }
+        let pursuing = mode == .stalk && scene.visitors.pursuingMouse(self,target:bird)
+        animationClock += pursuing ? scene.visitors.chaseDelta : dt
         let resting = (mode == .rest || mode == .observe || mode == .peek) && age > 0.45
         let tracking = scene.cursorInside && scene.cursorSpeed > 25 &&
             abs(scene.cursor.x-position.x) < unit*14
-        let rate: CGFloat = napping ? 4 : (resting && !tracking ? 6 : (saver ? 15 : 30))
-        guard animationClock >= 1/rate-0.001 else { return true }
+        let activeRate: CGFloat = saver ? 15 : (pursuing ? 60 : 30)
+        let rate: CGFloat = napping ? 4 : (resting && !tracking ? 6 : activeRate)
+        let minimum = pursuing && !saver ? 1.0/75 : 1/rate-0.001
+        guard animationClock >= minimum else { return true }
         let delta = min(0.25,animationClock)
         animationClock = 0
         age += delta
@@ -1169,13 +1327,17 @@ final class CatTraversal: DesktopPet {
             } else { fall(scene) }
         }
         if shelf == nil && !inFlight { position.y = ground(position.x,scene) }
-        let canInterrupt = mode == .rest || mode == .observe ||
-            (mode == .stroll && destination == nil && age > 0.75)
-        if !previewing && canInterrupt && age > 0.35 && scene.cursorPlayEnabled && shelf?.isProp != true &&
-            scene.cursorFollower?.mode != .follow &&
-            cursorPlay.invite(at:elapsed,distance:range/unit,playfulness:profile.trait("playfulness"),
-                              energy:tempo,fatigue:fatigue,kitten:profile.isKitten) {
+        // Follow from either screen edge and from quiet activities. Finish
+        // a committed jump, climb or interaction before changing course.
+        let canInterrupt = mode == .peek || mode == .rest || mode == .observe ||
+            mode == .sniff || mode == .groom || mode == .stretch ||
+            (mode == .stroll && destination == nil)
+        if !previewing && canInterrupt && scene.cursorPlayEnabled && scene.cursorInside &&
+            scene.cursorFollower?.mode != .follow && scene.cursorFollower?.annoyed != true &&
+            cursorPlay.invite(at:elapsed) {
             scene.cursorFollower = self
+            nextCursorRoute = elapsed
+            gaze = cur
             enter(.follow)
         }
         if inFlight { fly(scene,dt:delta) }
@@ -1185,16 +1347,15 @@ final class CatTraversal: DesktopPet {
             case .peek:
                 motion.activity = .peek
                 if age > peekTime { goal = clamp(position.x+direction*unit*entryDistance,scene); enter(.stroll) }
-            case .approach:
-                if step(to:goal,run:true,dt:delta,scene:scene) {
-                    direction = goal < scene.size.width/2 ? -1 : 1
-                    position.x = direction < 0 ? unit*0.52 : scene.size.width-unit*0.52
-                    to.y = (scene.size.height-scene.safeTop-unit*2.5)*CGFloat.random(in:0.32...0.95)
-                    enter(.ascend)
-                }
             case .stroll:
+                // Track a moving window and cancel if either edge becomes blocked.
+                if let target = destination, let shelf {
+                    guard let x = CatRoutes.takeoff(in:scene,from:shelf,to:target,unit:unit)
+                    else { enter(.rest); break }
+                    goal = x
+                }
                 if let destination, let moving = destination.point(scene), shelf == nil {
-                    if let id = destination.tabOwner, let wall = scene.windows[id], moving.y-position.y > unit*4.8 {
+                    if let wall = scene.windows[destination.tabOwner], moving.y-position.y > unit*4.8 {
                         goal = clamp(moving.x < wall.rect.midX ? wall.rect.minX-1.4*unit : wall.rect.maxX+1.4*unit,scene)
                     } else {
                         let approach: CGFloat = goal < moving.x ? -1 : 1
@@ -1205,11 +1366,15 @@ final class CatTraversal: DesktopPet {
                     enter(.rest)
                     break
                 }
-                if step(to:goal,run:abs(goal-position.x)>unit*3 || shelf?.id == DesktopSurfaces.dockID,dt:delta,scene:scene) {
+                if step(to:goal,run:abs(goal-position.x)>unit*3,dt:delta,scene:scene) {
                     if previewing {
                         passesRemaining -= 1
                         enter(.rest)
-                    } else if destination != nil { launch(scene) } else { finishActivity(scene) }
+                    } else if destination != nil {
+                        // A blocked step also returns true. Never launch short of the edge.
+                        if shelf != nil && abs(position.x-goal) > 1.5 { enter(.rest) }
+                        else { launch(scene) }
+                    } else { finishActivity(scene) }
                 }
             case .observe:
                 motion.activity = .observe
@@ -1244,7 +1409,6 @@ final class CatTraversal: DesktopPet {
                 motion.activity = .sniff
                 gaze = nil
                 if age > activityTime { finishActivity(scene) }
-            case .openTab,.openBox: pawAtProp(scene)
             case .social: meet(scene,dt:delta)
             case .tag, .dash:
                 playTag(scene,dt:delta)
@@ -1293,6 +1457,11 @@ final class CatTraversal: DesktopPet {
                 motion.speed = Float(landingForce)
                 if age > recovery {
                     if startled { startled = false; enter(.shake) }
+                    else if annoyed && route.isEmpty {
+                        // Give the cat time to track the pointer after a long climb.
+                        annoyedUntil = elapsed + 10
+                        enter(.follow)
+                    }
                     else if let next = route.first {
                         if let point = next.point(scene), abs(point.x-position.x) <= unit*10,
                            point.y < scene.size.height-scene.safeTop-2.2*unit {
@@ -1303,13 +1472,7 @@ final class CatTraversal: DesktopPet {
                     else if let bird, bird.scene === scene && abs(bird.position.y-position.y) < unit*3 {
                         enter(.stalk)
                     }
-                    else if shelf?.isProp == true {
-                        if shelf?.branch != nil && scene.snowFalling {
-                            for _ in 0..<7 { scene.spawnChunk(at:position,vx:.random(in:-39...39),vy:.random(in:5...38)) }
-                        }
-                        enter(.rest)
-                        wait = .random(in:3...7)
-                    } else if let shelf, let w = scene.windows[shelf.id] {
+                    else if let shelf, let w = scene.windows[shelf.id] {
                         goal = w.rect.minX+(direction > 0 ? shelf.bounds.upperBound : shelf.bounds.lowerBound)
                         enter(.stroll)
                     } else { finishActivity(scene) }
@@ -1337,9 +1500,63 @@ final class CatTraversal: DesktopPet {
         motion.annoyed = annoyed
         let settling = (mode == .rest || mode == .observe) && age < 0.45
         let response:CGFloat = settling ? 9 : (inFlight ? 22 : 16)
-        model.pose(motion,smoothing:Float(1-exp(-delta*response)))
+        presentPose(in:scene,dt:delta,response:Float(response))
         place()
         return true
+    }
+
+    private func stopPlayback() {
+        poseTimer?.invalidate()
+        poseTimer = nil
+        lastDraw = 0
+    }
+
+    // Only the small 3D view needs extra samples. The weather, physics,
+    // window tracking and behaviour clocks stay at their adaptive rates.
+    private func presentPose(in scene: SnowScene, dt: CGFloat, response: Float) {
+        guard !saver, motion.needsInBetweenPoses, dt > 0.04,
+              let view = scene.animalStage.motion, view.count <= 2, view.window != nil else {
+            stopPlayback()
+            displayed = motion
+            model.pose(motion,smoothing:1-exp(-Float(dt)*response))
+            motionView?.changed(placement)
+            poseCount += 1
+            return
+        }
+        let now = CACurrentMediaTime()
+        segment.advance(to:motion,from:poseTimer == nil ? displayed : nil,at:now,duration:min(0.2,dt))
+        poseResponse = response
+        // Do not restart the timer at the end of every simulation step.
+        // A single clock keeps the spacing even across rate changes.
+        guard poseTimer == nil else { return }
+        lastDraw = now
+        let interval = drawBudget.interval(wall:now,cpu:FrameBudget.processSeconds(),rate:view.poseRate,
+                                           surfaces:scene.windowOrder.count)
+        let timer = Timer(fire:Date(timeIntervalSinceNow:interval),interval:interval,repeats:true) {
+            [weak self, weak scene, weak view] timer in
+            guard let self, let scene, let view, view.window != nil, view.count <= 2,
+                  !scene.isPaused, !self.hidden, !self.dragging, self.placement.parent != nil else {
+                timer.invalidate()
+                self?.stopPlayback()
+                return
+            }
+            let now = CACurrentMediaTime()
+            let dt = Float(min(0.2,now-self.lastDraw))
+            self.lastDraw = now
+            self.displayed = self.segment.sample(at:now)
+            self.model.pose(self.displayed,smoothing:1-exp(-dt*self.poseResponse))
+            view.changed(self.placement,drawNow:true)
+            self.poseCount += 1
+            if now > self.segment.endTime+0.025 {
+                self.stopPlayback()
+                return
+            }
+            let next = self.drawBudget.interval(wall:now,cpu:FrameBudget.processSeconds(),rate:view.poseRate,
+                                           surfaces:scene.windowOrder.count)
+            timer.fireDate = Date(timeIntervalSinceNow:max(0.005,next-(CACurrentMediaTime()-now)))
+        }
+        poseTimer = timer
+        RunLoop.main.add(timer,forMode:.common)
     }
 
     func click(at p: CGPoint,count: Int,in scene: SnowScene) -> Bool {

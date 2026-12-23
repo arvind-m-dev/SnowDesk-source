@@ -57,10 +57,10 @@ final class CatContactTests: XCTestCase {
         defer { UserDefaults.standard.set(old,forKey:key) }
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
         let window = VisibleWindow(id:42,rect:CGRect(x:0,y:0,width:800,height:595))
-        let tab = VisibleWindow(id:45,rect:CGRect(x:70,y:490,width:176,height:12),tabOwner:42)
+        let tab = VisibleWindow(id:45,rect:CGRect(x:250,y:490,width:176,height:12),tabOwner:42)
         scene.updateWindows([tab,window],at:1)
         let route = CatRoutes.path(in:scene,from:CGPoint(x:90,y:0),on:nil,unit:24,
-                                   confidence:0.7,dock:false,near:CGPoint(x:90,y:502),occupied:[])
+                                   confidence:0.7,dock:false,near:CGPoint(x:270,y:502),occupied:[])
         XCTAssertTrue(route.isEmpty)
     }
 }

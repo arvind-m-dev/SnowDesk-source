@@ -233,7 +233,7 @@ final class BirdsEffect: SceneEffect, Finishable {
 
     func scatter(_ node: SKNode, in scene: SnowScene) {
         if let v = visitors.first(where:{ $0.bird.node === node }) {
-            takeOff(v, leave: false, scene: scene)
+            takeOff(v, leave: false, scene: scene, escaping: true)
         }
     }
 
@@ -409,7 +409,7 @@ final class BirdsEffect: SceneEffect, Finishable {
     }
 
     /// Off the perch: either to another ledge (a short hop-flight) or away off screen.
-    private func takeOff(_ v: Visitor, leave: Bool, scene: SnowScene?) {
+    private func takeOff(_ v: Visitor, leave: Bool, scene: SnowScene?, escaping: Bool = false) {
         if case .leaving = v.mode { return }
         v.pursuing = nil
         if let p = v.perch { scene?.unperch(p) }
@@ -428,7 +428,8 @@ final class BirdsEffect: SceneEffect, Finishable {
         if !leave && !finishing, let scene, let l = scene.randomLedge(hang: false) {
             v.landing = l
             v.mode = .flying
-            if Bool.random() {
+            // A nearby landing can cancel the upward impulse. Clear the cat first.
+            if escaping || Bool.random() {
                 v.waypoints = [CGPoint(x: v.p.x + .random(in: -200...200), y: min(scene.size.height - 40, v.p.y + .random(in: 60...220)))]
             }
         } else {

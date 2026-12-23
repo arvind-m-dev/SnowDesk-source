@@ -6,6 +6,7 @@ struct VisibleWindow: Equatable {
     let id: CGWindowID
     let rect: CGRect
     var pid: pid_t = 0
+    // Only individually identified Accessibility tabs have an owner.
     var tabOwner: CGWindowID? = nil
 }
 
@@ -30,11 +31,13 @@ enum WindowTracker {
     private static func capture() -> [VisibleWindow] {
         let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+        // Inspect the system dictionaries in place. Bridging the whole list
+        // to Swift materializes even the desktop, menu and overlay entries.
+        guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) else {
             return []
         }
         var result: [VisibleWindow] = []
-        for info in list {
+        for case let info as NSDictionary in list as NSArray {
             // Layer 0 = normal windows; 1...8 = floating windows such as Picture-in-Picture
             // (Google Meet / YouTube PiP, Chrome layer 3) and utility panels. Dock/menu bar are 20+.
             guard let layer = info[kCGWindowLayer as String] as? Int, (0...8).contains(layer),

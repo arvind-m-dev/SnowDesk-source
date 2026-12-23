@@ -56,39 +56,29 @@ enum DesktopSurfaces {
     }
 }
 
-/// A continuous exposed run on a window or Dock. The anchor moves with the window.
+/// A visible run of a single open tab, anchored to its owning window.
 struct CatShelf {
     let id: CGWindowID
     var localX: CGFloat
     let bounds: ClosedRange<CGFloat>
 
-    // A point perch has no walkable width. Re-resolve it on every frame so a
-    // moving box carries the kitten and opening the lid releases it.
-    weak var gift: PresentEffect?
-    var branch: CGPoint?
-    var tabOwner: CGWindowID?
-    var isProp: Bool { id == 0 }
+    let tabOwner: CGWindowID
 
     func point(_ scene: SnowScene) -> CGPoint? {
-        if isProp {
-            if let branch {
-                guard scene.treeTargets.contains(branch),
-                      !scene.visibleWindows.contains(where: { $0.rect.contains(branch) }) else { return nil }
-                return branch
-            }
-            guard let gift, gift.isPerched, !gift.isOpened else { return nil }
-            return CGPoint(x:gift.position.x,y:gift.position.y+26)
-        }
+        guard scene.individualTabs.contains(id), scene.windows[tabOwner]?.visible == true,
+              scene.windowOrder.contains(where:{ $0.id == id && $0.tabOwner == tabOwner }) else { return nil }
         guard let w = scene.windows[id], w.visible, let c = w.pile.column(forLocalX: localX),
               w.pile.exposed[c] else { return nil }
         return CGPoint(x: w.rect.minX+localX,y: w.rect.maxY+w.pile.height(at: c))
     }
 
     static func available(_ scene: SnowScene, clearance: CGFloat) -> [CatShelf] {
+        guard UIPerches.tabs, !scene.individualTabs.isEmpty else { return [] }
         var shelves: [CatShelf] = []
-        for w in scene.visibleWindows where w.rect.maxY + clearance < scene.size.height - scene.safeTop {
-            let owner = scene.windowOrder.first(where:{ $0.id == w.id })?.tabOwner
-            if owner != nil && !UIPerches.tabs { continue }
+        for w in scene.visibleWindows where scene.individualTabs.contains(w.id) &&
+            w.rect.maxY + clearance < scene.size.height - scene.safeTop {
+            guard let owner = scene.windowOrder.first(where:{ $0.id == w.id })?.tabOwner,
+                  scene.windows[owner]?.visible == true else { continue }
             var start: Int?
             for i in 0...w.pile.count {
                 if i < w.pile.count && w.pile.exposed[i] {
@@ -112,31 +102,22 @@ struct CatShelf {
 final class ControlSurfaces {
     private struct Entry {
         let id: CGWindowID
-        let element: AXUIElement?
-        let tab: Bool
+        let element: AXUIElement
         let individual: Bool
         let owner: CGWindowID
         let relative: CGRect
     }
     private var entries: [Entry] = []
-    var individualTabs: Set<CGWindowID> { Set(entries.filter { $0.individual }.map(\.id)) }
     private var nextID = CGWindowID.max-2
     private var refreshAt: TimeInterval = 0
 
-    // Without AX, only estimate the continuous lower edge of a toolbar.
-    // Do not invent individual tabs or interact with another application.
-    private static let toolbarApps: Set<String> = [
-        "com.apple.Safari","com.apple.SafariTechnologyPreview","com.google.Chrome",
-        "com.microsoft.edgemac","org.mozilla.firefox","com.brave.Browser","com.apple.finder",
-        "com.microsoft.VSCode","com.todesktop.230313mzl4w4u92","com.openai.codex"
-    ]
-
     func merge(_ windows: [VisibleWindow],frame: CGRect,time: TimeInterval,
                cats: Bool, safeTop: CGFloat) -> [VisibleWindow] {
-        let tabs = cats && UIPerches.tabs
-        guard UIPerches.wanted || tabs else { entries.removeAll(); return windows }
+        let tabs = cats && UIPerches.tabs && UIPerches.precise
+        let includeUI = UIPerches.wanted
+        guard includeUI || tabs else { entries.removeAll(); refreshAt = 0; return windows }
         if time >= refreshAt {
-            refreshAt = time + (UIPerches.wanted || UIPerches.precise ? 0.24 : 0.6)
+            refreshAt = time + (includeUI || UIPerches.precise ? 0.24 : 0.6)
             let active = windows.filter { $0.rect.intersects(frame) }
             let spots = UIPerches.spots(in:active,forCats:tabs)
             var fresh: [Entry] = []
@@ -153,28 +134,17 @@ final class ControlSurfaces {
                 let box = ["AXSheet","AXDialog","AXPopover","AXTextArea","AXTextField","AXComboBox","AXBox","AXList","AXTable"].contains(spot.role)
                     || (spot.role == "AXGroup" && height > 55 && width < parent.rect.width*0.8)
                 guard (bar || sidebar || box), width >= 36, height > 5 else { continue }
-                if !UIPerches.wanted && !bar { continue }
+                if !includeUI && spot.role != "AXTab" { continue }
                 if bar && (height > 110 || (spot.role == "AXRadioButton" && parent.rect.maxY-spot.top > 125)) { continue }
                 // If the top edge is flush with the menu bar, use the lower
                 // toolbar seam so the ears and hat stay inside the safe area.
                 let top = bar ? min(spot.top,frame.maxY-safeTop-66) : spot.top
                 guard top > parent.rect.minY+12 else { continue }
                 let rect = CGRect(x:spot.minX-parent.rect.minX,y:top-parent.rect.minY-height,width:width,height:height)
-                let old = entries.first { $0.owner == parent.id && $0.element.map { CFEqual($0,spot.element) } == true }
+                let old = entries.first { $0.owner == parent.id && CFEqual($0.element,spot.element) }
                 if old == nil { nextID &-= 1 }
-                fresh.append(Entry(id:old?.id ?? nextID,element:spot.element,tab:bar,individual:spot.role == "AXTab",owner:parent.id,relative:rect))
+                fresh.append(Entry(id:old?.id ?? nextID,element:spot.element,individual:spot.role == "AXTab",owner:parent.id,relative:rect))
                 if fresh.count >= 32 { break }
-            }
-            if tabs {
-                for parent in active.prefix(4) where parent.pid > 0 && parent.rect.width > 350 && parent.rect.height > 210 {
-                    guard !fresh.contains(where:{ $0.owner == parent.id && $0.tab }),
-                          let app = NSRunningApplication(processIdentifier:parent.pid)?.bundleIdentifier,
-                          Self.toolbarApps.contains(app) else { continue }
-                    let old = entries.first { $0.owner == parent.id && $0.element == nil }
-                    if old == nil { nextID &-= 1 }
-                    let r = CGRect(x:10,y:parent.rect.height-78,width:parent.rect.width-20,height:10)
-                    fresh.append(Entry(id:old?.id ?? nextID,element:nil,tab:true,individual:false,owner:parent.id,relative:r))
-                }
             }
             entries = fresh
         }
@@ -183,7 +153,7 @@ final class ControlSurfaces {
         for window in windows {
             for entry in entries where entry.owner == window.id {
                 let rect = entry.relative.offsetBy(dx:window.rect.minX,dy:window.rect.minY)
-                if window.rect.contains(rect) { result.append(VisibleWindow(id:entry.id,rect:rect,tabOwner:entry.tab ? window.id : nil)) }
+                if window.rect.contains(rect) { result.append(VisibleWindow(id:entry.id,rect:rect,tabOwner:tabs && entry.individual ? window.id : nil)) }
             }
             result.append(window)
         }

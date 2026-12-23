@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         // Clicks anywhere (for presents and double-click-to-thaw). Mouse monitoring needs no special permission.
-        // Plain clicks always belong to your apps; SnowDesk only reacts to ⌘-clicks (sky effects like fireworks).
+        // Plain clicks reach apps even while the cat watches the cursor.
         // ⌘ over an object (snowman, present...) is caught by the overlay itself so it can be dragged.
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
             guard let self, !self.hiddenAll, !self.asleep, !self.manuallyPaused else { return }
@@ -91,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkCalendar()
         // Seasons and festivals change with the date: look again every hour.
         calendarTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkCalendar() }
-        screenTimer = Timer.scheduledTimer(withTimeInterval: 0.8,repeats:true) { [weak self] _ in self?.checkFullScreen() }
+        screenTimer = Timer.scheduledTimer(withTimeInterval: 0.25,repeats:true) { [weak self] _ in self?.checkFullScreen() }
         checkFullScreen()
         runDevArguments()
     }
@@ -120,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let tabCount = scene.windowOrder.filter { $0.tabOwner != nil }.count
                 if let cat = scene.effect(of:CatTraversal.self) {
                     let id = cat.standingOn ?? 0
-                    self.log("AX=\(UIPerches.trusted) tabs=\(tabs.count) bars=\(tabCount) cat=\(cat.mode) x=\(Int(cat.position.x)) y=\(Int(cat.position.y)) shelf=\(id) onTab=\(tabs.contains(id)) ballHits=\(scene.playBall.hits) visitor=\(scene.visitors.kind?.rawValue ?? "none")")
+                    self.log("AX=\(UIPerches.trusted) tabs=\(tabs.count) bars=\(tabCount) cat=\(cat.mode) poses=\(cat.poseCount) x=\(Int(cat.position.x)) y=\(Int(cat.position.y)) shelf=\(id) onTab=\(tabs.contains(id)) toy=\(scene.playBall.toy.rawValue) ballHits=\(scene.playBall.hits) visitor=\(scene.visitors.kind?.rawValue ?? "none")")
                 }
             }
         }
@@ -151,50 +151,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     case "cat-browser", "cat-jumps":
                         guard let scene = primary, let cat = scene.effect(of:CatTraversal.self) else { continue }
                         let browser = a == "cat-browser"
+                        let browsers: Set<String> = ["com.google.Chrome","com.apple.Safari","org.mozilla.firefox","com.microsoft.edgemac","com.brave.Browser"]
+                        var apps: [pid_t:String] = [:]
                         var attempts = 0
                         var first: CGWindowID?
-                        Timer.scheduledTimer(withTimeInterval:0.35,repeats:true) { [weak self, weak scene, weak cat] timer in
+                        var jumped = false
+                        var crossing = false
+                        var nextTarget = 0
+                        Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak self, weak scene, weak cat] timer in
+                            guard let self, let scene, let cat, attempts < 900 else { timer.invalidate(); return }
+                            guard !scene.isPaused else { return }
                             attempts += 1
-                            guard let self, let scene, let cat, attempts < 170 else { timer.invalidate(); return }
-                            if let id = cat.standingOn {
-                                if browser && scene.individualTabs.contains(id) {
-                                    self.log("Confirmed landing on AX tab \(id)")
+                            if crossing && cat.mode == .jump { jumped = true }
+                            // Check actual landings immediately. Only plan one route per
+                            // half-second, even if Chrome has many unreachable tabs.
+                            if let id = cat.standingOn, let window = scene.windowOrder.first(where:{ $0.id == id }) {
+                                if browser, scene.individualTabs.contains(id), let owner = window.tabOwner,
+                                   let pid = scene.windowOrder.first(where:{ $0.id == owner })?.pid,
+                                   let app = NSRunningApplication(processIdentifier:pid)?.bundleIdentifier,
+                                   browsers.contains(app) {
+                                    self.log("Confirmed landing on AX tab \(id) in \(app)")
                                     timer.invalidate()
                                     return
                                 }
-                                if !browser {
-                                    if let first, first != id {
-                                        self.log("Confirmed jump from window \(first) to \(id)")
+                                if !browser && scene.individualTabs.contains(id) {
+                                    if let first, first != id, jumped {
+                                        self.log("Confirmed jump from tab \(first) to \(id)")
                                         timer.invalidate()
                                         return
                                     }
-                                    first = id
+                                    if first != id { first = id; crossing = false; jumped = false }
+                                    if !crossing && [.rest,.stroll,.shake,.observe].contains(cat.mode) {
+                                        crossing = cat.crossWindow(scene)
+                                    }
+                                    return
                                 }
                             }
-                            guard [.rest,.peek,.stroll,.observe].contains(cat.mode), !cat.hasDestination else { return }
-                            let windows = scene.windowOrder.filter { w in
-                                if browser { return scene.individualTabs.contains(w.id) }
-                                return w.pid > 0 && w.id != first && w.rect.height < 400
+                            guard attempts % 5 == 0, !crossing, !cat.hasDestination,
+                                  [.rest,.peek,.stroll,.observe].contains(cat.mode) else { return }
+                            let tabIDs = scene.individualTabs
+                            let targets = scene.windowOrder.filter { window in
+                                if !browser { return tabIDs.contains(window.id) }
+                                guard tabIDs.contains(window.id), let owner = window.tabOwner,
+                                      let pid = scene.windowOrder.first(where:{ $0.id == owner })?.pid else { return false }
+                                if apps[pid] == nil { apps[pid] = NSRunningApplication(processIdentifier:pid)?.bundleIdentifier }
+                                return browsers.contains(apps[pid] ?? "")
                             }
-                            for w in windows {
-                                guard let rect = scene.windows[w.id]?.rect else { continue }
-                                let edge = cat.position.x < rect.midX ? rect.minX+18 : rect.maxX-18
-                                if cat.explore(scene,near:CGPoint(x:edge,y:rect.maxY)) { break }
-                            }
+                            guard !targets.isEmpty else { return }
+                            let w = targets[nextTarget % targets.count]
+                            nextTarget += 1
+                            guard let rect = scene.windows[w.id]?.rect else { return }
+                            let edge = cat.position.x < rect.midX ? rect.minX+18 : rect.maxX-18
+                            _ = cat.explore(scene,near:CGPoint(x:edge,y:rect.maxY))
                         }
-                    case "cat-mouse", "cat-visitor":
-                        if let scene = primary, let cat = scene.effect(of:CatTraversal.self) {
-                            cat.drag(to:CGPoint(x:scene.size.width*0.5,y:10),in:scene)
-                            cat.release(in:scene)
-                            DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
-                                scene.visitors.appear(a == "cat-mouse" ? .mouse : .bird,near:cat,in:scene)
-                            }
+                    case "cat-mouse", "cat-visitor", "cat-toy", "cat-yarn":
+                        guard let scene = primary, let cat = scene.effect(of:CatTraversal.self) else { continue }
+                        cat.drag(to:CGPoint(x:scene.size.width*0.5,y:10),in:scene)
+                        cat.release(in:scene)
+                        // Wait for the landing and shake to finish, even at low frame rates.
+                        var remaining = 100
+                        Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak scene, weak cat] timer in
+                            guard let scene, let cat, remaining > 0 else { timer.invalidate(); return }
+                            guard !scene.isPaused else { return }
+                            remaining -= 1
+                            guard cat.canChaseBall, !scene.playBall.active, scene.visitors.kind == nil else { return }
+                            timer.invalidate()
+                            if a == "cat-yarn" {
+                                // The toy bag contains one of each kind in random order.
+                                // Select yarn before presenting the first frame of this demo.
+                                for _ in PlayBall.Toy.allCases {
+                                    scene.playBall.drop(for:cat,in:scene)
+                                    if scene.playBall.toy == .yarn { break }
+                                    scene.playBall.clear()
+                                }
+                            } else if a == "cat-toy" { scene.playBall.drop(for:cat,in:scene) }
+                            else { scene.visitors.appear(a == "cat-mouse" ? .mouse : .bird,near:cat,in:scene) }
                         }
-                    case "cat-tab":
-                        if let scene = primary, let cat = scene.effect(of:CatTraversal.self) {
-                            _ = cat.perform(.tab,in:scene)
-                        }
-                    case "cat-climb": if let scene = primary { scene.effect(of:CatTraversal.self)?.goClimbing(scene) }
+                    case "cat-tab", "cat-climb":
+                        if let scene = primary { _ = scene.effect(of:CatTraversal.self)?.explore(scene) }
                     case "cat-nap": primary?.pets.forEach { $0.nap() }
                     case "cat-steal":
                         if let sc = primary {
@@ -436,6 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.setFrame(frame, display: true)
             window.orderFrontRegardless()
             overlays.append((window, scene))
+            scene.animalStage.setRate(view.preferredFramesPerSecond)
             CatMenu.attach(to: scene)
             scene.syncCicadas()
 
@@ -486,6 +521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var manuallyPaused = false
     private var fullScreenIDs = Set<ObjectIdentifier>()
     private var screenTimer: Timer?
+    private var nextCoverCheck: TimeInterval = 0
     private var frameBudget = FrameBudget()
 
     private lazy var studio = PortraitStudio { [weak self] in self?.primary }
@@ -523,7 +559,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             scenes.forEach { $0.cursorPlayEnabled = enabled }
         case "catBallSize": primary?.playBall.resize()
         case "catBall": if !PlayBall.enabled { primary?.playBall.clear() }
-        case "catPlayTabs": if !PlayTab.enabled { scenes.forEach { $0.effect(of:PlayTab.self)?.close() } }
         case "catCount": if let scene = primary { PetRegistry.shared.sync(scene) }
         case "cicadasShown","cicadasCount": scenes.forEach { $0.syncCicadas() }
         case "toggleLogin": toggleLogin()
@@ -582,20 +617,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func checkFullScreen() {
         guard !hiddenAll, !asleep, !manuallyPaused else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         let mode = Performance.current
-        let rate = frameBudget.sample(wall:ProcessInfo.processInfo.systemUptime,
-                                      cpu:FrameBudget.processSeconds(),mode:mode)
+        // React to CPU bursts without increasing WindowServer polling.
+        if now >= nextCoverCheck {
+            nextCoverCheck = now + 0.74
+            // Share a recent scene poll. Covered displays still poll independently.
+            let snapshot = WindowTracker.snapshot(interval:max(mode.poll,0.22))
+            let ids = Set(scenes.filter { DesktopSurfaces.covers($0.screenFrame,windows:snapshot) }.map(ObjectIdentifier.init))
+            if ids != fullScreenIDs {
+                fullScreenIDs = ids
+                updatePaused()
+            }
+        }
+        guard fullScreenIDs.count < overlays.count, mode != .smooth else { return }
+        let previous = frameBudget.fps
+        let rate = frameBudget.sample(wall:now,cpu:FrameBudget.processSeconds(),mode:mode)
+        for overlay in overlays where overlay.scene.animalStage.motion?.poseRate != frameBudget.poseRate {
+            overlay.scene.animalStage.motion?.poseRate = frameBudget.poseRate
+        }
+        guard rate != previous else { return }
         for overlay in overlays {
             if let view = overlay.window.contentView as? SKView, view.preferredFramesPerSecond != rate {
                 view.preferredFramesPerSecond = rate
             }
             overlay.scene.animalStage.setRate(rate)
         }
-        let snapshot = WindowTracker.snapshot(interval:mode.poll)
-        let ids = Set(scenes.filter { DesktopSurfaces.covers($0.screenFrame,windows:snapshot) }.map(ObjectIdentifier.init))
-        guard ids != fullScreenIDs else { return }
-        fullScreenIDs = ids
-        updatePaused()
     }
 
     func item(_ title: String, _ action: Selector, on: Bool = false) -> NSMenuItem {
@@ -671,9 +718,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for o in overlays {
             let covered = fullScreenIDs.contains(ObjectIdentifier(o.scene))
             let stop = globalStop || covered
-            if hiddenAll || covered { o.window.orderOut(nil) }
-            else if !o.window.isVisible { o.window.orderFrontRegardless() }
             if stop { o.scene.cancelGrab() }
+            else if Performance.current != .smooth {
+                (o.window.contentView as? SKView)?.preferredFramesPerSecond = frameBudget.fps
+                o.scene.animalStage.setRate(frameBudget.fps)
+                o.scene.animalStage.motion?.poseRate = frameBudget.poseRate
+            }
+            // Set the wake rate before showing the window and scheduling
+            // the first redraw. Avoid repeatedly ordering a hidden panel out.
+            if hiddenAll || covered {
+                if o.window.isVisible { o.window.orderOut(nil) }
+            } else if !o.window.isVisible { o.window.orderFrontRegardless() }
             o.scene.isPaused = stop
             (o.window.contentView as? SKView)?.isPaused = stop
         }

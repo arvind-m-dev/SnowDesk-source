@@ -122,8 +122,7 @@ private struct ControlPanelView: View {
                 }
                 Toggle("Occasional bird",isOn:Store.bool("catVisit.bird",true))
                 Toggle("Mouse and mouse hole",isOn:Store.bool("catVisit.mouse",true))
-                Toggle("Play tabs",isOn:Store.bool("catPlayTabs",true)).toggleStyle(.switch)
-                Toggle("Climb tabs and toolbars",isOn:Store.bool("catClimbTabs",true)).toggleStyle(.switch)
+                Toggle("Climb open tabs only",isOn:Store.bool("catClimbTabs",true)).toggleStyle(.switch)
                 if UIPerches.tabs {
                     Toggle("Exact tabs with Accessibility",isOn:Store.bool("catExactTabs",false))
                     if UIPerches.precise && !UIPerches.trusted {

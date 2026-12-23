@@ -84,12 +84,12 @@ final class AuditTests: XCTestCase {
 
     func testTabDisappearanceDropsEveryColumnInOnePoll() {
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
-        let tab = VisibleWindow(id:CGWindowID.max-8,rect:CGRect(x:100,y:300,width:120,height:26))
+        let tab = VisibleWindow(id:CGWindowID.max-8,rect:CGRect(x:100,y:300,width:120,height:26),tabOwner:25)
         let host = VisibleWindow(id:25,rect:CGRect(x:60,y:50,width:650,height:390))
         scene.updateWindows([tab,host],at:1)
         let pile = scene.windows[tab.id]!.pile
         for column in 0..<pile.count { pile.setHeight(column,6) }
-        let ledge = CatShelf(id:tab.id,localX:40,bounds:20...100)
+        let ledge = CatShelf(id:tab.id,localX:40,bounds:20...100,tabOwner:25)
         XCTAssertNotNil(ledge.point(scene))
         scene.updateWindows([host],at:2)
         XCTAssertNil(ledge.point(scene))
@@ -115,25 +115,26 @@ final class AuditTests: XCTestCase {
         }
     }
 
-    func testClosingWindowSendsCatToNextLedge() {
+    func testClosingTabSendsCatToNextTab() {
         _ = NSApplication.shared
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
-        let upper = VisibleWindow(id:7,rect:CGRect(x:120,y:280,width:440,height:80))
-        let lower = VisibleWindow(id:8,rect:CGRect(x:80,y:90,width:540,height:60))
-        scene.updateWindows([upper,lower],at:1)
+        let upper = VisibleWindow(id:7,rect:CGRect(x:120,y:280,width:440,height:80),tabOwner:10)
+        let lower = VisibleWindow(id:8,rect:CGRect(x:80,y:90,width:540,height:60),tabOwner:10)
+        let host = VisibleWindow(id:10,rect:CGRect(x:60,y:20,width:650,height:400))
+        scene.updateWindows([upper,lower,host],at:1)
         let cat = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:false)[0])
         defer { cat.detach() }
         cat.drag(to:CGPoint(x:260,y:454),in:scene)
         cat.release(in:scene)
         for _ in 0..<90 where cat.mode != .rest { _ = cat.update(dt:0.04,t:0,in:scene) }
         XCTAssertEqual(cat.position.y,360,accuracy:0.01)
-        scene.updateWindows([lower],at:2)
+        scene.updateWindows([lower,host],at:2)
         for _ in 0..<90 where cat.mode != .shake { _ = cat.update(dt:0.04,t:0,in:scene) }
         XCTAssertEqual(cat.mode,.shake)
         XCTAssertEqual(cat.position.y,150,accuracy:0.01)
     }
 
-    func testKittenJumpsAndFallsWhenBranchOrGiftDisappears() {
+    func testNoTabMeansNoPropOrWindowRoute() {
         _ = NSApplication.shared
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
         let kitten = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:true)[0])
@@ -141,36 +142,18 @@ final class AuditTests: XCTestCase {
         let box = PresentEffect(at:CGPoint(x:380,y:12),vx:0,scene:scene)
         scene.add(box)
         for _ in 0..<12 { _ = box.update(dt:0.04,t:0,in:scene) }
-        XCTAssertTrue(kitten.visitProp(scene,gift:true))
-        func advance(until mode: CatTraversal.Mode) {
-            for frame in 0..<500 {
-                _ = kitten.update(dt:0.04,t:Double(frame)*0.04,in:scene)
-                XCTAssertNotEqual(kitten.mode,.scaleWall)
-                if kitten.mode == mode { return }
-            }
-            XCTFail("Expected \(mode), got \(kitten.mode)")
-        }
-        advance(until:.rest)
-        XCTAssertEqual(kitten.position.y,26,accuracy:0.01)
-        box.dismiss(in:scene)
-        advance(until:.shake)
-        XCTAssertEqual(kitten.position.y,0,accuracy:0.01)
         scene.treeTargets = [CGPoint(x:90,y:62)]
-        XCTAssertTrue(kitten.visitProp(scene,gift:false))
-        advance(until:.jump)
-        advance(until:.rest)
-        XCTAssertEqual(kitten.position.y,62,accuracy:0.01)
-        // Leave an intact tree voluntarily, then jump back and lose the branch.
-        XCTAssertTrue(kitten.perform(.hop,in:scene))
-        advance(until:.jump)
-        advance(until:.settle)
-        XCTAssertEqual(kitten.position.y,0,accuracy:0.01)
-        XCTAssertTrue(kitten.visitProp(scene,gift:false))
-        advance(until:.jump)
-        advance(until:.rest)
-        scene.treeTargets = []
-        advance(until:.shake)
-        XCTAssertEqual(kitten.position.y,0,accuracy:0.01)
+        let window = VisibleWindow(id:7,rect:CGRect(x:65,y:50,width:660,height:360))
+        let dock = VisibleWindow(id:DesktopSurfaces.dockID,rect:CGRect(x:90,y:0,width:625,height:52))
+        scene.updateWindows([dock,window],at:1)
+        XCTAssertFalse(kitten.explore(scene))
+        XCTAssertFalse(kitten.perform(.hop,in:scene))
+        for i in 0..<1000 {
+            _ = kitten.update(dt:0.05,t:Double(i)/20,in:scene)
+            XCTAssertNil(kitten.standingOn)
+            XCTAssertFalse([.jump,.scaleWall,.pullUp].contains(kitten.mode))
+        }
+        XCTAssertFalse(box.isOpened)
     }
 
     func testBirdChaseAndEscape() throws {
@@ -189,14 +172,14 @@ final class AuditTests: XCTestCase {
         target.position = CGPoint(x:310,y:6)
         XCTAssertTrue(cat.perform(.bird,in:scene))
         XCTAssertEqual(cat.mode,.stalk)
-        for _ in 0..<100 where cat.mode != .jump { _ = cat.update(dt:0.04,t:0,in:scene) }
-        XCTAssertEqual(cat.mode,.jump)
+        for _ in 0..<100 where cat.mode != .swipe { _ = cat.update(dt:0.04,t:0,in:scene) }
+        XCTAssertEqual(cat.mode,.swipe)
         XCTAssertGreaterThan(cat.position.x,220)
         _ = birds.update(dt:0.04,t:8.04,in:scene)
         XCTAssertGreaterThan(target.position.y,6)
     }
 
-    func testKittensInviteAndPounce() {
+    func testKittensPlayTagOnTheGround() {
         _ = NSApplication.shared
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
         let pair = PetRegistry.shared.cats(kittens:true).prefix(2).map { CatTraversal(scene,profile:$0) }
@@ -209,17 +192,17 @@ final class AuditTests: XCTestCase {
         }
         XCTAssertTrue(pair[0].startTag(scene))
         XCTAssertEqual(pair[1].mode,.dash)
-        var swiped = false, pounced = false
+        var swiped = false, returnedSwipe = false
         for frame in 0..<220 {
             for cat in pair { _ = cat.update(dt:0.04,t:Double(frame)*0.04,in:scene) }
             swiped = swiped || pair[1].mode == .swipe
-            pounced = pounced || pair[0].mode == .jump
-            if pounced && swiped { break }
+            returnedSwipe = returnedSwipe || pair[0].mode == .swipe
+            if returnedSwipe && swiped { break }
         }
-        XCTAssertTrue(swiped && pounced)
+        XCTAssertTrue(swiped && returnedSwipe)
     }
 
-    func testPawDigAndToyTab() {
+    func testPawDigNeverCreatesTab() {
         _ = NSApplication.shared
         let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:800,height:600),isPrimary:true)
         let cat = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:true)[0])
@@ -238,20 +221,11 @@ final class AuditTests: XCTestCase {
         tick(18)
         XCTAssertLessThan(scene.ground.heights.reduce(0,+),total)
         XCTAssertFalse(scene.chunks.isEmpty)
-        withSavedDefaults(["catPlayTabs"]) {
-            XCTAssertTrue(cat.perform(.tab,in:scene))
-            tick(12)
-            guard let tab = scene.effect(of:PlayTab.self) else { return XCTFail("Tab was not created") }
-            scene.updateWindows([VisibleWindow(id:PlayTab.id,rect:tab.rect)],at:1)
-            for _ in 0..<80 where cat.mode != .settle { tick(1) }
-            XCTAssertEqual(cat.position.y,tab.rect.maxY,accuracy:0.05)
-            XCTAssertTrue(tab.click(at:CGPoint(x:tab.rect.midX,y:tab.rect.midY),count:1,in:scene))
-            scene.updateWindows([],at:2)
-            tick(2)
-            XCTAssertEqual(cat.mode,.jump)
-            UserDefaults.standard.set(false,forKey:"catPlayTabs")
-            XCTAssertFalse(PlayTab.enabled)
-        }
+        let previous = scene.effects.count
+        XCTAssertFalse(cat.perform(.tab,in:scene))
+        tick(45)
+        XCTAssertEqual(scene.effects.count,previous)
+        XCTAssertTrue(scene.individualTabs.isEmpty)
     }
 
     func testAutonomousPlayAcrossChangingSurfaces() {
@@ -269,16 +243,10 @@ final class AuditTests: XCTestCase {
         for frame in 0..<1400 {
             let time = Double(frame)*0.05
             if frame%5 == 0 {
-                var windows = frame%240 < 185 ? [dock,window] : [dock]
-                if let tab = scene.effect(of:PlayTab.self), !tab.closed {
-                    windows.insert(VisibleWindow(id:PlayTab.id,rect:tab.rect),at:0)
-                }
+                let windows = frame%240 < 185 ? [dock,window] : [dock]
                 scene.updateWindows(windows,at:time)
             }
             _ = birds.update(dt:0.05,t:time,in:scene)
-            if let tab = scene.effect(of:PlayTab.self), !tab.update(dt:0.05,t:time,in:scene) {
-                scene.remove { $0 === tab }
-            }
             for cat in cats {
                 _ = cat.update(dt:0.05,t:time,in:scene)
                 XCTAssertTrue(cat.position.x.isFinite && cat.position.y.isFinite)

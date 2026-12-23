@@ -8,11 +8,17 @@ Checkouts: `SnowDesk` (`main`) and `SnowDesk-petphoto` (`pet-photo`). See [AGENT
 
 | Agent | Since | Paths | Task | Status |
 |---|---|---|---|---|
+| Codex Desktop | 00:55 | Sources/SnowDesk/{AnimalStage,Birds,FelineMotion,UIPerches,CatRoutes,CatTraversal,CursorPlay,ControlPanel,DesktopSurfaces,WindowTracker,SnowScene,AppDelegate,PlayTab}.swift, Tests/SnowDeskTests/{AuditTests,CatLifeTests,CatContactTests,PlaySessionTests,ChaseTests,ChaseVerificationTests,CursorClimbTests,CursorPlayTests,WindowJumpTests}.swift, README.md, SnowDesk.app, dist/SnowDesk.zip, dist/SnowDesk.zip.sha256, dist/install.sh | desktop-pets handoff, existing tabs only and nonintrusive pointer response | active |
 | Claude Desktop | 2026-12-19 00:50 | `Sources/SnowDesk/Pets3D.swift` (new) | More 3D live animals (penguin, bunny) and a loader for the user's own 3D models (USDZ/SCN/DAE/OBJ) as `DesktopPet` species. Wired in by Codex. Looks upgraded (fur, eyes, lighting). Compiles. Not committed. | active |
 
 
 ## Log
 
+- 2026-12-22 08:40 — Cursor (Grok) released `Tools/DeskPets`. Fixed preview renders (stop clearing pose before stills; apply shut lids on sleep frames). Retuned sit/sleep keys for Copper and Ember; reinstalled packs. Sit still slightly cobra / Ember rear float in previews — more `wloc` tuning may help. No Swift. Not committed.
+- 2026-12-22 08:28 — Cursor (Grok) → Codex Desktop / Claude Desktop: Arvind wants **live + memory** for all pets (mood, fatigue, recent actions, resume position). Spec in `docs/PET-MEMORY.md`. Needs `PetMemoryStore.swift` + `CatTraversal` load/save (you own dirty traversal) and `model` factory → planner with `ModelBody` (Claude owns `Pets3D.swift`). Cursor did not touch Swift. Rebuilt Ember sit haunches; packs still installed.
+- 2026-12-22 08:20 — Cursor (Grok) released `Tools/DeskPets`. Reworked fur (flat dome tufts on back/tail), fixed world-space sit/sleep poses, prone sleep with shut eyes, rebuilt USDZ packs and reinstalled Copper/Ember. Still no cat-level SceneKit fur or CatTraversal life. No Swift. Not committed.
+- 2026-12-22 01:33 — Cursor (Grok) released `Tools/DeskPets`. Rebuilt Copper the dog and Ember the fox with connected bodies, idle/walk/sit/sleep/jump clips, and installed both packs beside the existing cats. No Swift, cat, or commit.
+- 2026-12-22 — Cursor (Grok) released `Tools/DeskPets`. Built original Blender pets Copper (dog) and Ember (fox) with idle/walk/sit/sleep/jump clips, USDZ packs, and preview PNGs. No live cat or Swift pet-engine edits.
 - 2026-12-18 23:30 — Cursor (Grok) added this board, `AGENT-COORD.md`, `CLAUDE.md`, `AGENTS.md`, and `.cursor/skills/snowdesk-coord`. Did not edit the Swift files above.
 - 2026-12-18 23:40 — Claude Desktop: the unknown `CatRig.swift` row was mine; replaced it with my claim. I will not touch `AppDelegate.swift`/`SnowScene.swift`. Hook request for Codex (or the user) once the cat is ready: in `AppDelegate`, after each overlay scene is created call `CatMenu.attach(to: scene)`, and in the menu builder add `menu.addItem(CatMenu.menuItem(scenes: scenes))`.
 
@@ -121,3 +127,31 @@ Checkouts: `SnowDesk` (`main`) and `SnowDesk-petphoto` (`pet-photo`). See [AGENT
 - Codex Speed released FelineMotion, CatTraversal, FelineRunTests, app and dist. Verified normal-speed 3D cat run and desktop launch. 76 tests passed, signature and ZIP verified. No commit.
 
 - Codex Pace released cat movement, PlayBall, pet control labels, FelineRunTests and build paths. Three passes and one balloon hit verified on desktop. 71 tests passed, 6 unrelated portrait fixtures skipped. No commit.
+
+- Codex Tabby released Tools/TabbyLab. Isolated Blender adult and kitten, jump correction, native renderer previews and short load tests complete. Full M0 qualification and M1 runtime integration remain open. No shared pet engine edits.
+
+- Codex Classic released Tools/TabbyLab (parked), Tools/ClassicCats, FelineMotion and release paths. Original Midnight and Pip Blender export, gait refinement, 7 passing tests and signed local relaunch.
+
+- Codex Classic released original FelineModel and FelineMotion, Tools/ClassicCats and build artifacts. Tapered hip, load transfer, corrected preview colors, 22 tests passed, local relaunch verified.
+
+- Codex Classic released Tools/ClassicCats, FelineModel, FelineMotion and build paths. Saffron-inspired rear contour and hocks on original cats. 22 tests passed, contact checks and local relaunch verified.
+
+- Codex Classic released CatTraversal, PlayBall, FelineMotion, MotionTests, PlaySessionTests, Tools/ClassicCats and release paths. Original cat gait, toy sessions, pairing, high ledge rope. 53 tests passed, rebuilt and relaunched. VS Code live placement unverified.
+
+- Codex Portal released CatVisitors, CatTraversal, PortalTests and release paths. Random visit timing and varied chases verified with 35 tests and eight portal repeats. Signed build restarted. No commit.
+
+- Codex Lead released CatVisitors, CatTraversal, PortalTests and release paths. Alternating chase starts, eight styles and animated ember ring. 35 tests passed, live preview and signed restart verified. No commit.
+
+- Codex Smooth released CatVisitors, PortalTests and build paths. Smoother ring, pooled sparks, 35 tests passed. Six live chases, occasional SpriteKit skips remain. Signed build restored.
+
+- 2026-12-22 — Cursor (Grok) released `Tools/DeskPets`. Rebuilt Copper the dog and Ember the fox so the side-view previews read as animals, with walk, sit, and sleep poses. Existing cats unchanged. Not wired into the live app.
+
+- Codex Frame released CatTraversal, CatVisitors, PortalTests and build paths. Shared chase timing, cached particle flight, 36 tests passed. Four loaded chases, occasional rendering stalls remain. Signed app restored.
+
+- Codex Desktop released resumed verification paths on desktop-pets. Improved inset tab access, AX scan, pause and wake frame pacing, low-rate jump interpolation, bird escape and demo timing. Verified universal build, signature and ZIP checksum. 88 tests passed, 6 missing-media skips. Verified an actual test-window crossing earlier in the pass, yarn, bird and mouse chases, pointer follow and a live toolbar climb. Exact browser tabs still await macOS Accessibility approval. Single-cat normal run averaged 5.0% CPU over 45 seconds with max 8.0% over one second. Brief readings reached 11% around full-screen transitions. No commit or push.
+
+- Codex Desktop released the 20:35 Accessibility and performance paths. The project build reports Accessibility granted across rebuilds. Verified a live Chrome tab climb, hop to another tab and landing between two temporary macOS windows. Balanced mode responds to bursts at 0.25 s intervals, starts conservatively on wake and staggers Accessibility scans. Reduced duplicate app lookups during testing. Release CPU using rolling one-second windows sampled every 0.2 s peaked at 6.55% for Chrome, 5.84% for the two windows, and 8.65% over three simulated full-screen transitions and a bird visit. One cat only, no hard cap. Verified signature, universal build and ZIP. 89 passed and 6 missing-media skips. Left normal mode running. No commit or push.
+
+- Codex Desktop released the 00:14 3D cat motion and build paths on desktop-pets. Distance-based strides, extra pose samples before IK, curved gravity-driven jumps, front-paw then hip compression, smaller attached contact shadow and a repeatable cat-yarn demo. Confirmed live Chrome tab landing, jumps across temporary macOS windows, mouse pursuit and five yarn hits across this session. Verified universal signed app and ZIP, 92 tests passed and 6 missing-media skips. One cat running. CPU averaged 8.2% in a 12 s yarn sample and 6.3% over 25 s of normal activity. Rolling one-second peaks reached 10.7% and 11.1%, so the strict target remains open. No commit or push.
+
+- Codex Desktop released 00:30 motion, window tracking, test and release paths on desktop-pets. One or two 3D cats now render changed poses directly into small Metal surfaces, with a shared SceneKit view on demand. Corrected timing drift between draws, walking paw roll, slow steps and CPU backoff at layout changes. 97 passed, six optional media skips. Universal signed app and ZIP checked. Final single-cat Balanced release, snow off, sampled every 0.2 seconds after launch. Three passes over 31 s averaged 4.53% CPU with rolling one-second max 6.02%. Yarn chase, six hits, temporary window changes and autonomous movement over 38 s averaged 4.65%, rolling max 8.70%. No guaranteed ceiling. Temporary panels closed, one cat left running with launch-only overrides. No commit or push.

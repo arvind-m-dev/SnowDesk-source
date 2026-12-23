@@ -30,7 +30,8 @@ final class ChaseTests: XCTestCase {
         let cat = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:true)[0])
         defer { cat.detach() }
         let frame = CGRect(x:200,y:50,width:320,height:340)
-        scene.updateWindows([VisibleWindow(id:42,rect:frame)],at:1)
+        let tab = VisibleWindow(id:43,rect:CGRect(x:212,y:350,width:155,height:24),tabOwner:42)
+        scene.updateWindows([tab,VisibleWindow(id:42,rect:frame)],at:1)
         XCTAssertTrue(cat.explore(scene))
         for tick in 0..<500 where cat.mode != .scaleWall {
             _ = cat.update(dt:0.04,t:Double(tick)*0.04,in:scene)

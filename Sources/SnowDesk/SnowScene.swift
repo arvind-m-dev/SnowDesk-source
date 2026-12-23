@@ -84,7 +84,7 @@ final class SnowScene: SKScene {
     var safeTop: CGFloat = 0
     var treeTargets: [CGPoint] = []
     private let controls = ControlSurfaces()
-    var individualTabs: Set<CGWindowID> { controls.individualTabs }
+    private(set) var individualTabs = Set<CGWindowID>()
     private var heldPet: DesktopPet?
     let isPrimary: Bool
 
@@ -332,16 +332,15 @@ final class SnowScene: SKScene {
         var snapshot = WindowTracker.snapshot(interval: pollInterval)
         snapshot = controls.merge(snapshot, frame:screenFrame, time:t, cats:isPrimary && effects.contains { $0 is CatTraversal },safeTop:safeTop)
         if let dock = DesktopSurfaces.dock(on: screenFrame) { snapshot.insert(dock, at: 0) }
-        if let tab = effect(of:PlayTab.self), !tab.closed {
-            let frame = tab.rect.offsetBy(dx:screenFrame.minX,dy:screenFrame.minY)
-            snapshot.insert(VisibleWindow(id:PlayTab.id,rect:frame),at:0)
-        }
         updateWindows(snapshot, at: t)
     }
 
     func updateWindows(_ snapshot: [VisibleWindow], at t: TimeInterval) {
         let order = snapshot.filter { $0.rect.intersects(screenFrame) }
         let changed = order != windowOrder
+        if changed {
+            individualTabs = Set(order.compactMap { $0.tabOwner == nil ? nil : $0.id })
+        }
         windowOrder = order
         let snap = order.map { VisibleWindow(id: $0.id, rect: $0.rect.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)) }
         var seen = Set<CGWindowID>()
@@ -840,7 +839,7 @@ final class SnowScene: SKScene {
             p.node.alpha += (target - p.node.alpha) * min(1, dt * 10)
         }
         let capture = grabbed != nil || heldPet != nil ||
-            (cmd && cursorInside && (near?.draggable == true || effect(of:PlayTab.self)?.rect.contains(cursor) == true || pets.contains { $0.hit(cursor) }))
+            (cmd && cursorInside && (near?.draggable == true || pets.contains { $0.hit(cursor) }))
         if let w = view?.window, w.ignoresMouseEvents == capture {
             w.ignoresMouseEvents = !capture
             if capture { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
@@ -859,7 +858,6 @@ final class SnowScene: SKScene {
             } else { grabOffset = .zero }
             return
         }
-        if let tab = effect(of:PlayTab.self), tab.click(at:pt,count:event.clickCount,in:self) { return }
         guard let p = perched(at: pt, slack: 4), p.draggable else { return }
         grabbed = p
         p.held = true

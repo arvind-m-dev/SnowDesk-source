@@ -18,7 +18,10 @@ final class MotionTests: XCTestCase {
             for _ in 0..<50 where cat.mode != .rest { _ = cat.update(dt:0.05,t:0,in:scene) }
         }
         let ball = scene.playBall
-        for _ in 0..<55 where !ball.active { ball.tick(0.1,in:scene) }
+        XCTAssertTrue((300...2820).contains(ball.wait))
+        ball.tick(ball.wait-0.1,in:scene)
+        XCTAssertFalse(ball.active)
+        ball.tick(0.11,in:scene)
         XCTAssertTrue(ball.active)
         XCTAssertEqual(cats.filter { $0.mode == .ball }.count,1)
         guard let cat = ball.player else { return XCTFail("No chaser") }
