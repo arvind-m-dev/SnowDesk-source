@@ -77,6 +77,31 @@ final class CursorPlayTests: XCTestCase {
         XCTAssertNil(cat.standingOn)
     }
 
+    func testDistantMovementWakesNappingCatOnlyWithFollowEnabled() {
+        _ = NSApplication.shared
+        let scene = SnowScene(screenFrame:CGRect(x:0,y:0,width:1600,height:900),isPrimary:true)
+        let cat = CatTraversal(scene,profile:PetRegistry.shared.cats(kittens:false)[0])
+        scene.add(cat)
+        defer { cat.detach() }
+        cat.nap()
+        let farX: CGFloat = cat.position.x < 800 ? 1400 : 200
+        func move(_ frame: Int, by dx: CGFloat) {
+            let t = Double(frame)*0.05
+            scene.updateCursor(global:CGPoint(x:farX+dx,y:710),dt:0.05,t:t)
+            _ = cat.update(dt:0.05,t:t,in:scene)
+        }
+        scene.cursorPlayEnabled = true
+        for frame in 0..<20 { move(frame,by:0) }
+        XCTAssertEqual(cat.mode,.sleep)
+        scene.cursorPlayEnabled = false
+        for frame in 20..<40 { move(frame,by:CGFloat(frame)) }
+        XCTAssertEqual(cat.mode,.sleep)
+        scene.cursorPlayEnabled = true
+        for frame in 40..<60 { move(frame,by:CGFloat(frame)) }
+        XCTAssertEqual(cat.mode,.follow)
+        XCTAssertNil(cat.standingOn)
+    }
+
     func testOneLeaderPerDisplayAndLiveSwitch() {
         _ = NSApplication.shared
         let scene = SnowScene(screenFrame:CGRect(x:-900,y:100,width:900,height:600),isPrimary:true)

@@ -1330,7 +1330,7 @@ final class CatTraversal: DesktopPet {
         // Follow from either screen edge and from quiet activities. Finish
         // a committed jump, climb or interaction before changing course.
         let canInterrupt = mode == .peek || mode == .rest || mode == .observe ||
-            mode == .sniff || mode == .groom || mode == .stretch ||
+            mode == .sniff || mode == .groom || mode == .stretch || mode == .sleep ||
             (mode == .stroll && destination == nil)
         if !previewing && canInterrupt && scene.cursorPlayEnabled && scene.cursorInside &&
             scene.cursorFollower?.mode != .follow && scene.cursorFollower?.annoyed != true &&
