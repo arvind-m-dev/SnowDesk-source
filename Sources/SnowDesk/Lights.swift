@@ -27,17 +27,17 @@ final class LightsEffect: SceneEffect {
     private var fade: CGFloat = 0
     private var beat: CGFloat = 0
     private var beatPattern = 0
-    private let mic = MicBeat()
+    private let mic = MicBeat.shared
+
+    func receiveBeat(_ strength: CGFloat) {
+        beat = max(beat, 0.5 + strength * 0.5)
+        beatPattern = (beatPattern + Int.random(in: 1...3)) % 4
+    }
 
     private static let colors = [rgb(1, 0.25, 0.2), rgb(0.3, 0.95, 0.4), rgb(1, 0.8, 0.3), rgb(0.35, 0.6, 1), rgb(1, 0.45, 0.8)]
 
     init(mode: LightsMode) {
         self.mode = mode
-        mic.onBeat = { [weak self] strength in
-            guard let self else { return }
-            self.beat = max(self.beat, 0.5 + strength * 0.5)
-            self.beatPattern = (self.beatPattern + Int.random(in: 1...3)) % 4
-        }
         updateMic()
     }
 
@@ -45,11 +45,11 @@ final class LightsEffect: SceneEffect {
 
     func finish() {
         finishing = true
-        mic.stop()
+        updateMic()
     }
 
     private func updateMic() {
-        if mode == .music && !finishing { mic.start() } else { mic.stop() }
+        mic.subscribe(self, enabled: mode == .music && !finishing)
     }
 
     func update(dt: CGFloat, t: TimeInterval, in scene: SnowScene) -> Bool {
@@ -162,14 +162,28 @@ final class LightsEffect: SceneEffect {
 
 /// Listens to the microphone and reports beats (sudden jumps in loudness).
 final class MicBeat {
-    var onBeat: ((CGFloat) -> Void)?
+    static let shared = MicBeat()
+    private init() {}
+    private let listeners = NSHashTable<LightsEffect>.weakObjects()
+    private var observer: NSObjectProtocol?
+    var suspended = false { didSet { if suspended != oldValue { reconcile() } } }
+
+    func subscribe(_ lights: LightsEffect, enabled: Bool) {
+        if enabled { listeners.add(lights) } else { listeners.remove(lights) }
+        reconcile()
+    }
+
+    private func reconcile() {
+        if suspended || listeners.allObjects.isEmpty { stop() }
+        else if !wanted { start() }
+    }
     private(set) var isListening = false
     private var engine: AVAudioEngine?
     private var avg: Float = 0.01
     private var lastBeat: CFTimeInterval = 0
     private var wanted = false
 
-    func start() {
+    private func start() {
         wanted = true
         guard !isListening else { return }
         AVCaptureDevice.requestAccess(for: .audio) { ok in
@@ -193,8 +207,8 @@ final class MicBeat {
             let rms = sqrt(sum / Float(max(n, 1)))
             DispatchQueue.main.async { self?.process(rms) }
         }
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
-            guard let self, self.wanted else { return }
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
+            guard let self, self.wanted, self.engine === e else { return }
             self.stop()
             self.start()
         }
@@ -204,6 +218,7 @@ final class MicBeat {
             isListening = true
         } catch {
             input.removeTap(onBus: 0)
+            stop()
         }
     }
 
@@ -212,14 +227,16 @@ final class MicBeat {
         let now = CACurrentMediaTime()
         if rms > avg * 1.45 && rms > 0.008 && now - lastBeat > 0.18 {
             lastBeat = now
-            onBeat?(CGFloat(min(1, rms / max(avg, 0.0001) / 3)))
+            let strength = CGFloat(min(1, rms / max(avg, 0.0001) / 3))
+            for lights in listeners.allObjects { lights.receiveBeat(strength) }
         }
     }
 
-    func stop() {
+    private func stop() {
         wanted = false
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         guard let e = engine else { return }
-        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: e)
         e.inputNode.removeTap(onBus: 0)
         e.stop()
         engine = nil

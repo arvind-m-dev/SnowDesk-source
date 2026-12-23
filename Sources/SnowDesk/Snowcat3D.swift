@@ -184,26 +184,34 @@ final class Snowcat3D {
     /// Scene points the vehicle travels per animation frame (one lug spacing spread over the loop).
     var pointsPerFrame: CGFloat { lugSpacing * (viewport.width / 5.2) / CGFloat(Snowcat3D.frameCount) }
 
-    /// The looping frames, rendered once per size at 2× for Retina and cached.
-    func frames() -> [SKTexture] {
+    static func clearCache() { cache.removeAll() }
+    private var renderer: SCNRenderer?
+
+    // Each display can contribute one frame per update to the shared loop.
+    func prepareFrame() -> [SKTexture]? {
         let key = Int(viewport.width)
-        if let f = Snowcat3D.cache[key] { return f }
-        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
-        renderer.scene = scene
-        renderer.pointOfView = camera
+        var out = Self.cache[key] ?? []
+        if out.count == Self.frameCount { renderer = nil; return out }
+        let r = renderer ?? SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+        renderer = r
+        r.scene = scene
+        r.pointOfView = camera
         let px = CGSize(width: viewport.width * 2, height: viewport.height * 2)
-        var out: [SKTexture] = []
-        for i in 0..<Snowcat3D.frameCount {
-            let u = CGFloat(i) / CGFloat(Snowcat3D.frameCount)
-            for s in wheelSpinners { s.eulerAngles.z = -u * lugSpacing / 0.27 }
-            for row in lugRows { row.position.x = u * lugSpacing }
-            beacon.emission.intensity = i < Snowcat3D.frameCount / 2 ? 1.8 : 0.1
-            let img = renderer.snapshot(atTime: 0, with: px, antialiasingMode: .multisampling4X)
-            let tex = SKTexture(image: img)
-            out.append(tex)
-        }
-        Snowcat3D.cache[key] = out
+        let i = out.count
+        let u = CGFloat(i) / CGFloat(Self.frameCount)
+        for s in wheelSpinners { s.eulerAngles.z = -u * lugSpacing / 0.27 }
+        for row in lugRows { row.position.x = u * lugSpacing }
+        beacon.emission.intensity = i < Self.frameCount / 2 ? 1.8 : 0.1
+        let img = r.snapshot(atTime: 0, with: px, antialiasingMode: .multisampling4X)
+        out.append(SKTexture(image: img))
+        Self.cache[key] = out
+        guard out.count == Self.frameCount else { return nil }
+        renderer = nil
         return out
+    }
+
+    func frames() -> [SKTexture] {
+        while true { if let loop = prepareFrame() { return loop } }
     }
 
     private static func pbr(_ c: NSColor, rough: CGFloat, metal: CGFloat = 0) -> SCNMaterial {

@@ -18,16 +18,29 @@ extension SnowScene {
             let c = ground.column(forLocalX: min(max(l.localX, 0), size.width - 1)) ?? 0
             return CGPoint(x: l.localX, y: ground.height(at: c))
         }
-        guard let w = visibleWindows.first(where: { $0.id == id }), w.rect.size == l.size else { return nil }
+        guard let w = windows[id], w.visible, w.rect.size == l.size else { return nil }
         var y = w.rect.maxY + l.yRel
-        if l.onPile, let c = w.pile.column(forLocalX: l.localX) { y += w.pile.height(at: c) }
-        return CGPoint(x: w.rect.minX + l.localX, y: y)
+        let x = w.rect.minX + l.localX
+        guard x >= 0, x < size.width else { return nil }
+        if l.onPile {
+            guard let c = w.pile.column(forLocalX:l.localX), w.pile.exposed[c] else { return nil }
+            y += w.pile.height(at:c)
+        } else {
+            // UI perches and hanging bats have no pile exposure mask.
+            let point = CGPoint(x:x+screenFrame.minX,y:y+screenFrame.minY)
+            for front in windowOrder {
+                if front.id == id { break }
+                if front.rect.contains(point) { return nil }
+            }
+        }
+        guard y >= 0, y < size.height else { return nil }
+        return CGPoint(x:x,y:y)
     }
 
     /// A random free ledge. Birds sit on tops; bats hang from undersides (`hang`).
     /// Window tops and the ground always count; with Accessibility allowed, so do buttons, rows, toolbars and dividers.
     func randomLedge(hang: Bool) -> Ledge? {
-        let order = WindowTracker.snapshot()             // front-most first, global coords
+        let order = windowOrder             // front-most first, global coords
         let originX = screenFrame.minX, originY = screenFrame.minY
         func covered(_ g: CGPoint, ownerIndex: Int) -> Bool {
             order.prefix(ownerIndex).contains { $0.rect.insetBy(dx: -2, dy: -2).contains(g) }
@@ -36,6 +49,7 @@ extension SnowScene {
 
         // Window top edges
         for (i, vw) in order.enumerated() {
+            if vw.tabOwner != nil && !UIPerches.wanted { continue }
             guard let w = windows[vw.id], w.visible else { continue }
             let r = w.rect
             guard r.width > 120, r.maxY < size.height - (hang ? 10 : 34), r.maxY > 60 else { continue }

@@ -78,12 +78,13 @@ extension SnowScene {
         if s.contains(.butterflies) { if live(ButterfliesEffect.self) == nil { add(ButterfliesEffect(scene: self)) } } else { live(ButterfliesEffect.self)?.finish() }
         let menuBats = effects.compactMap { $0 as? BatsEffect }.first { !$0.isFinishing && !$0.eventOwned }
         if s.contains(.bats) { if menuBats == nil { add(BatsEffect(scene: self)) } } else { menuBats?.finish() }
-        let ski = s.contains(.skiers), sled = s.contains(.sledders)
+        let ski = s.contains(.skiers), sled = s.contains(.sledders), skate = s.contains(.skaters)
         if let r = live(RidersEffect.self) {
+            r.skaters = skate
             r.skiers = ski
             r.sledders = sled
-        } else if ski || sled {
-            add(RidersEffect(skiers: ski, sledders: sled, scene: self))
+        } else if ski || sled || skate {
+            add(RidersEffect(skiers: ski, sledders: sled, skaters: skate, scene: self))
         }
     }
 

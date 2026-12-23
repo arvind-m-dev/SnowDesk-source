@@ -1,0 +1,9 @@
+{
+  "bones": 34,
+  "triangles": 34128,
+  "vertices": 17184,
+  "stanceSamples": 308,
+  "maxSlipPercent": 5.364386410437673e-05,
+  "lowestZPercent": -2.6140301163327086e-05,
+  "poseMeshP95ms": 0.6599753500722727
+}

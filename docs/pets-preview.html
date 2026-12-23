@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SnowDesk pets preview</title>
+<style>
+:root{--text-primary:#1f1f1f;--text-secondary:#666;--bg-neutral:#f0f0ee;--surface-2:#fff;--border:rgba(0,0,0,.1);--border-strong:rgba(0,0,0,.25);--radius:8px;--sel:rgba(0,0,0,.08)}
+@media (prefers-color-scheme:dark){:root{--text-primary:#eee;--text-secondary:#999;--bg-neutral:#262626;--surface-2:#1f1f1f;--border:rgba(255,255,255,.08);--border-strong:rgba(255,255,255,.25);--sel:rgba(255,255,255,.12)}}
+body{margin:0;padding:24px 16px;background:var(--bg-neutral);color:var(--text-primary);font:14px -apple-system,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto}
+h1{font-size:20px;font-weight:500;margin:0 0 4px}
+p.sub{color:var(--text-secondary);margin:0 0 16px}
+button{font:inherit;padding:6px 12px;border-radius:var(--radius);border:.5px solid var(--border-strong);background:transparent;color:var(--text-primary);cursor:pointer;margin:0 6px 6px 0}
+button.on{background:var(--sel)}
+.card{background:var(--surface-2);border:.5px solid var(--border);border-radius:12px;padding:4px 16px 8px}
+.chip{display:inline-block;font-size:12px;padding:3px 10px;border-radius:var(--radius);background:var(--bg-neutral);color:var(--text-secondary);margin:2px}
+.row{display:grid;grid-template-columns:120px 110px minmax(0,1fr) 44px;gap:10px;align-items:center;padding:10px 0;border-top:.5px solid var(--border);font-size:13px}
+.row:first-child{border-top:0}
+.sw{width:26px;height:26px;border-radius:50%;border:.5px solid var(--border-strong);display:inline-block;vertical-align:middle;margin-right:6px}
+.lab{font-size:13px;color:var(--text-secondary);margin:20px 0 6px}
+</style></head><body><main>
+<h1>SnowDesk pets preview</h1>
+<p class="sub">Pick a pet. Move your mouse over the desktop: the pet notices it, follows, pounces when close. Hold still over the pet to pet it.</p>
+<div id="pets"></div>
+<div id="acts"></div>
+<canvas id="c" width="660" height="300" style="width:100%;border-radius:10px;display:block;margin-top:6px"></canvas>
+<div class="lab">Scheduler (what shows up when)</div>
+<div class="card" id="sched"></div>
+<div class="lab">Photo to pet</div>
+<div class="card" style="padding:12px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+<div style="width:88px;height:88px;border-radius:12px;background:var(--bg-neutral);display:flex;align-items:center;justify-content:center;color:var(--text-secondary);font-size:12px">your photo</div>
+<div style="flex:1;min-width:220px;font-size:13px">
+<div style="margin-bottom:6px;color:var(--text-secondary)">Detected from photo: cat, tuxedo pattern</div>
+<div id="swatches"></div>
+<div style="margin-top:8px"><button id="usephoto">Use these colours</button></div>
+</div></div>
+</main>
+<script>
+const PETS={
+ginger:{n:'Ginger',kind:'cat',base:'#E8913A',dark:'#B9621B',belly:'#F7E3C6',eye:'#5DAA45'},
+pepper:{n:'Pepper',kind:'cat',base:'#2B2B2E',dark:'#17171A',belly:'#F2F2F2',eye:'#D8B13A'},
+mochi:{n:'Mochi',kind:'cat',base:'#8C939C',dark:'#6B727A',belly:'#B9BEC4',eye:'#D9922F'},
+biscuit:{n:'Biscuit',kind:'dog',base:'#D9893B',dark:'#A9611F',belly:'#FBF1E2',eye:'#3B2414'},
+snowball:{n:'Snowball',kind:'bunny',base:'#F4F4F2',dark:'#D9D7D2',belly:'#FFFFFF',eye:'#C23B4E'},
+waddles:{n:'Waddles',kind:'penguin',base:'#1F2633',dark:'#121720',belly:'#FAFAF7',eye:'#111111'}};
+let cur='ginger',photo=null;
+const pk=document.getElementById('pets'),ak=document.getElementById('acts');
+function mkBtns(){pk.innerHTML='';Object.keys(PETS).forEach(k=>{const b=document.createElement('button');b.textContent=PETS[k].n;if(k===cur)b.className='on';b.onclick=()=>{cur=k;photo=null;mkBtns()};pk.appendChild(b)})}
+mkBtns();
+[['walk','Walk'],['sit','Sit'],['sleep','Nap'],['perch','Jump onto window'],['pounce','Pounce'],['snow','Toggle snow']].forEach(([s,l])=>{const b=document.createElement('button');b.textContent=l;b.onclick=()=>{if(s==='snow'){snowOn=!snowOn}else setState(s)};ak.appendChild(b)});
+const c=document.getElementById('c'),x=c.getContext('2d'),W=660,H=300,DOCKY=262,WIN={x:300,y:70,w:250,h:150};
+let pet={x:120,y:DOCKY,vx:0,dir:1,state:'walk',t:0,phase:0,vy:0,air:false,onWin:false,hearts:[]};
+let mouse=null,lastMove=0,snowOn=true,flakes=[];for(let i=0;i<60;i++)flakes.push({x:Math.random()*W,y:Math.random()*H,s:1+Math.random()*2});
+function setState(s){pet.t=0;if(s==='perch'){jumpTo(WIN.x+60+Math.random()*120,WIN.y)}else if(s==='pounce'){pet.state='pounce';pet.vx=pet.dir*220;pet.vy=-260;pet.air=true;pet.onWin=false}else pet.state=s}
+function jumpTo(tx,ty){pet.state='jump';pet.air=true;pet.onWin=false;const dx=tx-pet.x;pet.dir=dx>=0?1:-1;const tf=0.8;pet.vx=dx/tf;pet.vy=((ty-pet.y)-0.5*900*tf*tf)/tf}
+c.addEventListener('mousemove',e=>{const r=c.getBoundingClientRect();mouse={x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};lastMove=performance.now()});
+c.addEventListener('mouseleave',()=>{mouse=null});
+function step(dt){pet.t+=dt;pet.phase+=dt*(pet.state==='run'?14:9);
+if(pet.air){pet.vy+=900*dt;pet.x+=pet.vx*dt;pet.y+=pet.vy*dt;
+ const onTop=pet.x>WIN.x&&pet.x<WIN.x+WIN.w&&pet.vy>0&&pet.y>=WIN.y&&pet.y-pet.vy*dt<=WIN.y+2;
+ if(onTop){pet.y=WIN.y;pet.air=false;pet.onWin=true;pet.state='sit';pet.t=0}
+ else if(pet.y>=DOCKY){pet.y=DOCKY;pet.air=false;pet.onWin=false;pet.state='sit';pet.t=0}
+ return}
+if(pet.onWin&&(pet.x<WIN.x+6||pet.x>WIN.x+WIN.w-6)){pet.state='jump';pet.air=true;pet.vy=-120;pet.vx=pet.dir*90;pet.onWin=false;return}
+pet.y=pet.onWin?WIN.y:DOCKY;
+const still=mouse&&performance.now()-lastMove>700;
+if(mouse){const dx=mouse.x-pet.x,dy=mouse.y-(pet.y-18),d=Math.hypot(dx,dy);
+ if(still&&d<34){pet.state='purr';if(Math.random()<dt*4)pet.hearts.push({x:pet.x+(Math.random()*20-10),y:pet.y-40,a:1})}
+ else if(d<70&&!still&&pet.state!=='purr'&&Math.abs(dy)<60){pet.dir=dx>0?1:-1;pet.state='pounce';pet.vx=pet.dir*200;pet.vy=-240;pet.air=true;pet.onWin=false;return}
+ else if(d<260&&!still){pet.dir=dx>0?1:-1;pet.state=Math.abs(dx)>140?'run':'walk'}
+ else if(pet.state==='purr')pet.state='sit'}
+const sp={walk:40,run:130}[pet.state]||0;pet.x+=pet.dir*sp*dt;
+if(!pet.onWin){if(pet.x<30){pet.x=30;pet.dir=1}if(pet.x>W-30){pet.x=W-30;pet.dir=-1}}
+if(!mouse&&pet.t>4+Math.random()*3){pet.t=0;const r=Math.random();pet.state=r<0.45?'walk':r<0.65?'sit':r<0.8?'sleep':'walk';if(r>0.92&&!pet.onWin)jumpTo(WIN.x+60+Math.random()*120,WIN.y);if(Math.random()<0.4)pet.dir*=-1}}
+function col(k){return photo?photo[k]:PETS[cur][k]}
+function drawPet(){const p=PETS[cur],s=pet.state,ph=pet.phase;x.save();x.translate(pet.x,pet.y);x.scale(pet.dir,1);
+const lying=s==='sleep',sitting=s==='sit'||s==='purr',moving=s==='walk'||s==='run';
+x.fillStyle='rgba(0,0,0,0.18)';x.beginPath();x.ellipse(0,1,22,4,0,0,7);x.fill();
+if(p.kind==='penguin'){const wob=moving?Math.sin(ph)*0.12:0;x.rotate(wob);x.fillStyle=col('base');x.beginPath();x.ellipse(0,-22,14,22,0,0,7);x.fill();x.fillStyle=col('belly');x.beginPath();x.ellipse(3,-19,9,16,0,0,7);x.fill();x.fillStyle='#E8A33A';x.beginPath();x.moveTo(12,-33);x.lineTo(20,-30);x.lineTo(12,-28);x.fill();x.fillRect(-8,-2,7,3);x.fillRect(2,-2,7,3);x.fillStyle='#111';x.beginPath();x.arc(8,-35,1.8,0,7);x.fill();x.restore();return}
+const legA=moving?Math.sin(ph)*0.6:0,legB=moving?Math.sin(ph+Math.PI)*0.6:0;
+function leg(lx,a,front){x.save();x.translate(lx,-12);x.rotate(a);x.fillStyle=front?col('base'):col('dark');x.fillRect(-2.5,0,5,12);x.fillStyle=col('belly');x.fillRect(-2.5,10,5,3);x.restore()}
+if(!lying&&!sitting&&p.kind!=='bunny'){leg(12,legB,false);leg(-11,legA,false)}
+x.fillStyle=col('base');
+if(lying){x.beginPath();x.ellipse(0,-9,22,10,0,0,7);x.fill();x.fillStyle=col('dark');x.beginPath();x.ellipse(-6,-12,10,5,0,0,7);x.fill();x.fillStyle=col('base');x.beginPath();x.arc(15,-10,9,0,7);x.fill();x.strokeStyle=col('base');x.lineWidth=5;x.lineCap='round';x.beginPath();x.moveTo(-20,-6);x.quadraticCurveTo(-26,4,-6,2);x.stroke()}
+else if(sitting){x.beginPath();x.ellipse(-2,-16,13,16,0,0,7);x.fill();x.fillStyle=col('belly');x.beginPath();x.ellipse(4,-14,6,10,0,0,7);x.fill()}
+else if(p.kind==='bunny'){const hop=moving?Math.abs(Math.sin(ph*0.8))*8:0;x.translate(0,-hop);x.beginPath();x.ellipse(-2,-12,16,11,0,0,7);x.fill()}
+else{x.beginPath();x.ellipse(0,-17,20,9,0,0,7);x.fill();x.fillStyle=col('belly');x.beginPath();x.ellipse(2,-12,12,4,0,0,7);x.fill();if(cur==='ginger'&&!photo){x.strokeStyle=col('dark');x.lineWidth=2;for(let i=-10;i<=6;i+=6){x.beginPath();x.moveTo(i,-25);x.lineTo(i+3,-18);x.stroke()}}}
+if(!lying&&!sitting&&p.kind!=='bunny'){leg(14,legA,true);leg(-9,legB,true)}
+if(!lying){const hx=sitting?6:17,hy=sitting?-34:-25,bob=moving?Math.sin(ph*2):0;x.fillStyle=col('base');
+ if(p.kind!=='bunny'){x.strokeStyle=col('base');x.lineWidth=4;x.lineCap='round';x.beginPath();const tw=Math.sin(performance.now()/300)*(p.kind==='dog'?6:3);x.moveTo(sitting?-12:-19,sitting?-6:-20);x.quadraticCurveTo(-30,-30+tw,-24,-40+tw);x.stroke()}
+ else{x.fillStyle=col('belly');x.beginPath();x.arc(-17,-14,5,0,7);x.fill();x.fillStyle=col('base')}
+ x.beginPath();x.arc(hx,hy+bob,p.kind==='dog'?9:8.5,0,7);x.fill();
+ if(p.kind==='cat'){x.beginPath();x.moveTo(hx-7,hy-4+bob);x.lineTo(hx-4,hy-14+bob);x.lineTo(hx,hy-6+bob);x.fill();x.beginPath();x.moveTo(hx+1,hy-6+bob);x.lineTo(hx+5,hy-14+bob);x.lineTo(hx+8,hy-3+bob);x.fill()}
+ if(p.kind==='dog'){x.fillStyle=col('dark');x.beginPath();x.moveTo(hx-6,hy-5+bob);x.lineTo(hx-2,hy-17+bob);x.lineTo(hx+2,hy-7+bob);x.fill();x.fillStyle=col('belly');x.beginPath();x.ellipse(hx+7,hy+3+bob,5,4,0,0,7);x.fill();x.fillStyle='#222';x.beginPath();x.arc(hx+11,hy+1+bob,1.8,0,7);x.fill()}
+ if(p.kind==='bunny'){x.fillStyle=col('base');x.beginPath();x.ellipse(hx-3,hy-16+bob,3,10,-0.2,0,7);x.fill();x.beginPath();x.ellipse(hx+2,hy-16+bob,3,10,0.15,0,7);x.fill()}
+ let look=0;if(mouse){look=Math.max(-1.5,Math.min(1.5,(mouse.y-(pet.y+hy))/60))}
+ const blink=s==='purr'||(performance.now()%3200<140);x.fillStyle=blink?col('dark'):col('eye');
+ if(blink){x.fillRect(hx+2,hy-1+bob,4,1.2)}else{x.beginPath();x.arc(hx+4,hy-1+bob+look,1.9,0,7);x.fill()}
+ if(p.kind==='cat'){x.fillStyle='#E58C9A';x.beginPath();x.arc(hx+8,hy+2+bob,1.3,0,7);x.fill()}}
+x.restore();
+if(lying){x.font='12px sans-serif';x.fillStyle='#9fb0c8';x.fillText('z',pet.x+20,pet.y-26-Math.sin(performance.now()/500)*3);x.fillText('z',pet.x+27,pet.y-36-Math.sin(performance.now()/600)*3)}
+pet.hearts.forEach(h=>{h.y-=0.5;h.a-=0.012;x.globalAlpha=Math.max(0,h.a);x.fillStyle='#E0607E';x.beginPath();x.arc(h.x-2,h.y,2.6,0,7);x.arc(h.x+2,h.y,2.6,0,7);x.fill();x.beginPath();x.moveTo(h.x-4.6,h.y+1);x.lineTo(h.x,h.y+6);x.lineTo(h.x+4.6,h.y+1);x.fill();x.globalAlpha=1});pet.hearts=pet.hearts.filter(h=>h.a>0)}
+function draw(){x.fillStyle='#24324A';x.fillRect(0,0,W,H);
+x.fillStyle='#2E3E5A';x.beginPath();x.moveTo(0,230);for(let i=0;i<=W;i+=20)x.lineTo(i,215+Math.sin(i*0.02)*12);x.lineTo(W,H);x.lineTo(0,H);x.fill();
+for(let i=8;i<W;i+=26){const h=26+((i*37)%18);x.fillStyle='#1E4A38';x.beginPath();x.moveTo(i-9,DOCKY-4);x.lineTo(i,DOCKY-4-h);x.lineTo(i+9,DOCKY-4);x.fill();x.fillStyle='#E9EEF5';x.beginPath();x.moveTo(i-3,DOCKY-4-h+8);x.lineTo(i,DOCKY-4-h);x.lineTo(i+3,DOCKY-4-h+8);x.fill()}
+x.fillStyle='#F2F4F7';x.fillRect(WIN.x,WIN.y,WIN.w,WIN.h);x.fillStyle='#E3E7EE';x.fillRect(WIN.x,WIN.y,WIN.w,22);['#EE6A5F','#F5BE4F','#61C454'].forEach((cc,i)=>{x.fillStyle=cc;x.beginPath();x.arc(WIN.x+12+i*14,WIN.y+11,4,0,7);x.fill()});
+x.fillStyle='#C9D3E0';for(let r=0;r<5;r++)x.fillRect(WIN.x+16,WIN.y+36+r*20,WIN.w-32-(r%2)*50,8);
+x.fillStyle='#FFFFFF';x.beginPath();x.moveTo(WIN.x,WIN.y);for(let i=0;i<=WIN.w;i+=10)x.lineTo(WIN.x+i,WIN.y-3-Math.abs(Math.sin(i*0.07))*4);x.lineTo(WIN.x+WIN.w,WIN.y);x.fill();
+x.fillStyle='rgba(255,255,255,0.22)';x.fillRect(150,DOCKY+6,360,30);for(let i=0;i<8;i++){x.fillStyle=['#5B8DEF','#F0A04B','#5CC98A','#C878E0','#EF6A6A','#4BC2D9','#F2C94C','#8E9AAF'][i];x.beginPath();x.roundRect(160+i*44,DOCKY+9,32,24,6);x.fill()}
+if(snowOn){x.fillStyle='rgba(255,255,255,0.9)';flakes.forEach(f=>{f.y+=f.s*0.5;f.x+=Math.sin(f.y*0.03)*0.3;if(f.y>H){f.y=-4;f.x=Math.random()*W}x.beginPath();x.arc(f.x,f.y,f.s,0,7);x.fill()})}
+drawPet();x.fillStyle='rgba(255,255,255,0.75)';x.font='12px sans-serif';x.fillText(PETS[cur].n+' · '+pet.state,10,18)}
+let last=performance.now();function loop(n){const dt=Math.min(0.05,(n-last)/1000);last=n;step(dt);draw();requestAnimationFrame(loop)}requestAnimationFrame(loop);
+const rules=[['Weekdays','09:00–18:00',['Pets (Ginger)','Light snow','Hide during calls'],true],['Every evening','18:00–23:00',['Snow','Fireplace','Forest','Lights'],true],['Weekends','All day',['All pets','Birds','Santa visits'],true],['Dec 20–26','All day',['Christmas','Santa every hour'],false],['During calls','When camera on',['Hide everything'],true]];
+const sc=document.getElementById('sched');rules.forEach(r=>{const d=document.createElement('div');d.className='row';d.innerHTML='<span style="font-weight:500"></span><span style="color:var(--text-secondary)"></span><span></span><input type="checkbox" aria-label="Rule on">';d.children[0].textContent=r[0];d.children[1].textContent=r[1];r[2].forEach(t=>{const s=document.createElement('span');s.className='chip';s.textContent=t;d.children[2].appendChild(s)});d.children[3].checked=r[3];sc.appendChild(d)});
+const look={base:'#2B2B2E',dark:'#17171A',belly:'#F2F2F2',eye:'#D8B13A'};const swd=document.getElementById('swatches');[['base','Fur'],['belly','Chest'],['dark','Patches'],['eye','Eyes']].forEach(([k,l])=>{const s=document.createElement('span');s.style.cssText='display:inline-flex;align-items:center;margin-right:12px;font-size:12px;color:var(--text-secondary)';s.innerHTML='<span class="sw"></span>';s.firstChild.style.background=look[k];s.appendChild(document.createTextNode(l));swd.appendChild(s)});
+document.getElementById('usephoto').onclick=()=>{cur='ginger';photo=look;mkBtns()};
+</script></body></html>

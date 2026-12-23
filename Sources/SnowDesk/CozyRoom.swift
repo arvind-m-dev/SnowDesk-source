@@ -28,6 +28,27 @@ final class CozyRoom: NSObject, NSWindowDelegate {
     private var palette: NSPanel?
     var isShown: Bool { window != nil }
 
+    private var hidden = false
+    private var paused = false
+
+    func updatePerformance() {
+        (window?.contentView as? SKView)?.preferredFramesPerSecond = Performance.current == .saver ? 15 : 30
+    }
+
+    func updateVisibility(hidden: Bool, paused: Bool) {
+        self.hidden = hidden
+        self.paused = paused
+        scene?.isPaused = paused
+        (window?.contentView as? SKView)?.isPaused = paused
+        if hidden {
+            window?.orderOut(nil)
+            palette?.orderOut(nil)
+        } else {
+            window?.orderFrontRegardless()
+            if window?.ignoresMouseEvents == false { palette?.orderFrontRegardless() }
+        }
+    }
+
     func show() {
         guard window == nil, let screen = Displays.home else { return }
         let w = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -42,9 +63,10 @@ final class CozyRoom: NSObject, NSWindowDelegate {
         view.presentScene(s)
         w.contentView = view
         w.setFrame(screen.frame, display: true)
-        w.orderFrontRegardless()
         window = w
         scene = s
+        updatePerformance()
+        updateVisibility(hidden: hidden, paused: paused)
         Settings.shared.roomShown = true
     }
 
@@ -87,6 +109,7 @@ final class CozyRoom: NSObject, NSWindowDelegate {
         window?.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         if palette == nil { palette = makePalette() }
         palette?.center()
+        guard !hidden else { return }
         palette?.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
     }

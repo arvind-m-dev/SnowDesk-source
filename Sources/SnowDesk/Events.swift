@@ -35,16 +35,32 @@ final class EventEffect: SceneEffect, Finishable {
             scene.add(b)
             bats = b
         case .easter: placeAlongGround(scene, spacing: 170) { self.egg() }
-        case .christmas:
-            for i in 0..<3 {
-                let x = scene.size.width * (0.25 + CGFloat(i) * 0.25) + .random(in: -60...60)
-                scene.add(PresentEffect(at: CGPoint(x: x, y: scene.size.height * 0.85), vx: .random(in: -40...40), scene: scene))
-            }
+        case .christmas: updateGifts(scene)
         default: break
         }
     }
 
+    private var gifts: [PresentEffect] = []
+    private weak var banner: SKNode?
+
+    func updateGifts(_ scene: SnowScene) {
+        guard kind == .christmas else { return }
+        scene.removeGifts(gifts)
+        gifts.removeAll()
+        guard Settings.shared.giftsEnabled, !finishing else { return }
+        for i in 1...3 {
+            let x = scene.size.width * CGFloat(i) / 4 + .random(in: -60...60)
+            let gift = PresentEffect(at: CGPoint(x: x, y: scene.size.height * 0.85),
+                                     vx: .random(in: -40...40), scene: scene)
+            gifts.append(gift)
+            scene.add(gift)
+        }
+    }
+
     func finish() {
+        banner?.removeFromParent()
+        if let scene = root.scene as? SnowScene { scene.removeGifts(gifts) }
+        gifts.removeAll()
         finishing = true
         bats?.finish()
         if let scene = root.scene as? SnowScene { props.forEach { scene.unperch($0) } }
@@ -99,27 +115,10 @@ final class EventEffect: SceneEffect, Finishable {
 
     // MARK: Greeting
 
-    private func greet(_ scene: SnowScene) {
-        let g = SKNode()
-        for (off, color) in [(CGPoint(x: 2, y: -2), NSColor.black.withAlphaComponent(0.45)), (.zero, NSColor.white)] {
-            let l = SKLabelNode(text: kind.greeting)
-            l.fontName = "Avenir Next Demi Bold"
-            l.fontSize = 46
-            l.fontColor = color
-            l.position = off
-            g.addChild(l)
-        }
-        let glow = glowSprite(palette()[0], size: 520, alpha: 0.25)
-        glow.yScale = 0.25
-        glow.position.y = 16
-        glow.zPosition = -1
-        g.addChild(glow)
-        g.position = CGPoint(x: scene.size.width / 2, y: scene.size.height * 0.78)
-        g.alpha = 0
-        g.setScale(0.8)
-        root.addChild(g)
-        g.run(.sequence([.wait(forDuration: 0.8), .group([.fadeIn(withDuration: 0.8), .scale(to: 1, duration: 0.8)]),
-                         .wait(forDuration: 5), .fadeOut(withDuration: 1.5), .removeFromParent()]))
+    func greet(_ scene: SnowScene) {
+        banner?.removeFromParent()
+        guard Settings.shared.greetingsEnabled, !finishing else { return }
+        banner = scene.showBanner(Settings.shared.customGreeting ?? kind.greeting, color: palette()[0])
     }
 
     private func palette() -> [NSColor] {

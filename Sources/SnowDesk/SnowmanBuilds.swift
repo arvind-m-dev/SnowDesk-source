@@ -18,8 +18,55 @@ enum SnowmanStyle: Int, CaseIterable {
 }
 
 final class SnowmanBuilds: SceneEffect {
-    private final class Built {
+    private final class Built: DeskProp {
         let root = SKNode()
+        private var stolen: [SKNode] = []
+
+        // MARK: DeskProp — pets can pinch the head.
+        var propKind: String { "snowman" }
+        var base: CGPoint? { root.parent == nil || root.isHidden ? nil : root.position }
+
+        private var headBall: (snowman: SKNode, ball: SKSpriteNode)? {
+            var best: (SKNode, SKSpriteNode)?
+            for sn in root.children {
+                guard let top = sn.children.compactMap({ $0 as? SKSpriteNode }).filter({ $0.name == "ball" }).max(by: { $0.position.y < $1.position.y })
+                else { continue }
+                if best == nil || top.position.y + sn.position.y > best!.1.position.y + best!.0.position.y { best = (sn, top) }
+            }
+            return best
+        }
+
+        var topPiece: (center: CGPoint, radius: CGFloat)? {
+            guard stolen.isEmpty, !melting, let (sn, ball) = headBall, let scene = root.scene else { return nil }
+            return (scene.convert(ball.position, from: sn), ball.size.width / 2)
+        }
+
+        func takeTopPiece() -> SKNode? {
+            guard stolen.isEmpty, let (sn, ball) = headBall else { return nil }
+            let r = ball.size.width / 2
+            let cut = ball.position.y - r * 0.92
+            // The head, its face and its hat: everything sitting above the neck.
+            stolen = sn.children.filter { $0 === ball || $0.calculateAccumulatedFrame().minY > cut }
+            stolen.forEach { $0.run(.fadeOut(withDuration: 0.08)) }
+            // What the pet carries: a snowball with a little face.
+            let carried = SKNode()
+            carried.addChild(SKSpriteNode(texture: Tex.ball, size: CGSize(width: r * 2, height: r * 2)))
+            for ex in [-0.3, 0.3] {
+                carried.addChild(Shape.ellipse(CGRect(x: ex * r - r * 0.09, y: r * 0.2, width: r * 0.18, height: r * 0.18), fill: rgb(0.1, 0.1, 0.12)))
+            }
+            carried.addChild(Shape.poly([CGPoint(x: 0, y: r * 0.05), CGPoint(x: 0, y: -r * 0.15), CGPoint(x: r * 0.7, y: -r * 0.05)], fill: rgb(0.98, 0.5, 0.1)))
+            layerInOrder(carried)
+            return carried
+        }
+
+        func restoreTopPiece() {
+            stolen.forEach { n in
+                n.setScale(0.6)
+                n.run(.group([.fadeIn(withDuration: 0.35), .sequence([.scale(to: 1.12, duration: 0.2), .scale(to: 1, duration: 0.12)])]))
+            }
+            stolen = []
+        }
+
         var perch: Perched!
         var width: CGFloat = 60
         var height: CGFloat = 120
@@ -38,9 +85,9 @@ final class SnowmanBuilds: SceneEffect {
         switch style {
         case .family:
             let a = makeSnowman(.classic, scale: 1), m = makeSnowman(.lady, scale: 0.86), k = makeSnowman(.kid, scale: 0.58)
-            a.node.position.x = -46; m.node.position.x = 10; k.node.position.x = 56
+            a.node.position.x = -26; m.node.position.x = 6; k.node.position.x = 32
             for (i, n) in [a, m, k].enumerated() { animateBuild(n.node, delay: Double(i) * 0.9); b.root.addChild(n.node) }
-            b.width = 170; b.height = a.height
+            b.width = 97; b.height = a.height
         default:
             let s = makeSnowman(style, scale: style == .kid ? 0.7 : 1)
             animateBuild(s.node, delay: 0)
@@ -49,7 +96,7 @@ final class SnowmanBuilds: SceneEffect {
             if style == .melting {
                 b.melting = true
                 b.meltLeft = 70
-                let p = Shape.ellipse(CGRect(x: -30, y: -4, width: 60, height: 8), fill: rgb(0.7, 0.85, 1, 0.5))
+                let p = Shape.ellipse(CGRect(x: -17, y: -2, width: 34, height: 4), fill: rgb(0.7, 0.85, 1, 0.5))
                 p.zPosition = -1
                 p.xScale = 0.4
                 b.root.addChild(p)
@@ -63,6 +110,7 @@ final class SnowmanBuilds: SceneEffect {
         b.perch.onDislodge = { [weak b, weak scene] in if let b, let scene { scene.dropToGround(b.perch) } }
         scene.perch(b.perch)
         built.append(b)
+        scene.register(prop: b)
         Sound.shared.play(.chime, volume: 0.6)
     }
 
@@ -109,6 +157,7 @@ final class SnowmanBuilds: SceneEffect {
 
     private func remove(_ b: Built, scene: SnowScene) {
         scene.unperch(b.perch)
+        scene.unregister(prop: b)
         b.root.removeFromParent()
         built.removeAll { $0 === b }
     }
@@ -133,8 +182,9 @@ final class SnowmanBuilds: SceneEffect {
 
     // MARK: Drawing
 
-    private func makeSnowman(_ style: SnowmanStyle, scale k: CGFloat) -> (node: SKNode, width: CGFloat, height: CGFloat) {
+    private func makeSnowman(_ style: SnowmanStyle, scale factor: CGFloat) -> (node: SKNode, width: CGFloat, height: CGFloat) {
         let n = SKNode()
+        let k = factor * 0.57
         let radii: [CGFloat] = (style == .kid ? [24, 18] : [26, 19.5, 14.5]).map { $0 * k }
         var y: CGFloat = 0
         var centers: [CGFloat] = []
@@ -241,11 +291,19 @@ final class SnowmanBuilds: SceneEffect {
             break
         }
         // Bake the vector parts: the face, hat, scarf and arms become one image, each contact shadow its own.
-        let extras = SKNode()
-        for c in n.children where c.name != "ball" && c.zPosition >= 1 { c.removeFromParent(); extras.addChild(c) }
-        let face = Bake.sprite(extras)
-        face.zPosition = 1
-        n.addChild(face)
+        // The head's parts (face, hat) bake separately so a pet can carry the head off.
+        let cutY = hy - head * 0.92
+        let extras = SKNode(), headParts = SKNode()
+        for c in n.children where c.name != "ball" && c.zPosition >= 1 {
+            let onHead = c.calculateAccumulatedFrame().minY > cutY
+            c.removeFromParent()
+            (onHead ? headParts : extras).addChild(c)
+        }
+        for part in [extras, headParts] where !part.children.isEmpty {
+            let face = Bake.sprite(part)
+            face.zPosition = 1
+            n.addChild(face)
+        }
         for c in n.children where c is SKShapeNode {
             let z = c.zPosition
             c.removeFromParent()

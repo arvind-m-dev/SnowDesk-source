@@ -56,7 +56,7 @@ final class BatsEffect: SceneEffect, Finishable {
         }
 
         func flap(_ dt: CGFloat) {
-            phase += dt * rate * .random(in: 0.85...1.15)
+            phase += dt * rate * (1 + 0.1*sin(phase*0.22))
             let a = sin(phase) * (0.7 + 0.25 * sin(phase * 0.37))
             left.zRotation = -a
             right.zRotation = a
@@ -81,7 +81,7 @@ final class BatsEffect: SceneEffect, Finishable {
     private var nextSpawn: TimeInterval = 0
 
     init(scene: SnowScene, population: Int = 4) {
-        self.population = population
+        self.population = WildlifeAmount.count(.bats,base:population)
         root.zPosition = 91
         scene.addChild(root)
     }
@@ -103,7 +103,7 @@ final class BatsEffect: SceneEffect, Finishable {
             root.addChild(b.node)
             bats.append(b)
         }
-        bats = bats.filter { step($0, dt: dt, t: t, scene: scene, w: w, h: h) }
+        bats.removeAll { !step($0, dt: dt, t: t, scene: scene, w: w, h: h) }
         if finishing && bats.isEmpty { root.removeFromParent(); return false }
         return true
     }
@@ -118,23 +118,28 @@ final class BatsEffect: SceneEffect, Finishable {
             }
             // Gentle sway, now and then a wing stretch.
             b.body.zRotation = sin(CGFloat(t) * 1.6 + b.swayPhase) * 0.12
-            if Int.random(in: 0..<600) == 0 {
+            if CGFloat.random(in:0..<1) < 1-exp(-dt/20) {
                 b.left.run(.sequence([.scaleX(to: 1, duration: 0.15), .wait(forDuration: 0.3), .scaleX(to: 0.35, duration: 0.2)]))
             }
             return true
         case .roosting:
             guard let l = b.ledge, let pt = scene.point(of: l) else { b.mode = .flying; return true }
-            let goal = CGPoint(x: pt.x, y: pt.y - 9)
+            let goal = CGPoint(x: pt.x, y: pt.y - 9*b.node.yScale)
             let d = CGVector(dx: goal.x - b.p.x, dy: goal.y - b.p.y)
             let dist = max(0.001, hypot(d.dx, d.dy))
-            let sp = min(b.speed, max(50, dist * 2.5))
-            b.v.dx += (d.dx / dist * sp - b.v.dx) * min(1, dt * 5)
-            b.v.dy += (d.dy / dist * sp - b.v.dy) * min(1, dt * 5)
-            b.p.x += b.v.dx * dt; b.p.y += b.v.dy * dt
+            if dist < 62 {
+                FlightMotion.approach(&b.p,&b.v,goal:goal,dt:dt)
+            } else {
+                let speed = min(b.speed,dist*2.5)
+                FlightMotion.steer(&b.p,&b.v,toward:CGVector(dx:d.dx/dist*speed,dy:d.dy/dist*speed),response:5,dt:dt)
+            }
+            let remaining = hypot(goal.x-b.p.x,goal.y-b.p.y)
+            let turn = max(0,1-remaining/54)
+            b.node.zRotation += (.pi*turn*turn*(3-2*turn)-b.node.zRotation)*(1-exp(-14*dt))
             b.flap(dt)
             b.node.position = b.p
             if near { b.mode = .flying; b.roostAt = t + .random(in: 6...15) }
-            if dist < 4 { hang(b, on: l, at: goal, scene: scene, t: t) }
+            else if remaining < 0.9 { hang(b, on: l, at: goal, scene: scene, t: t) }
             return true
         case .flying, .leaving:
             b.retarget -= dt
@@ -156,17 +161,20 @@ final class BatsEffect: SceneEffect, Finishable {
             }
             let d = CGVector(dx: b.target.x - b.p.x, dy: b.target.y - b.p.y)
             let dist = max(0.001, hypot(d.dx, d.dy))
-            b.v.dx += (d.dx / dist * b.speed - b.v.dx) * min(1, dt * 4)
-            b.v.dy += (d.dy / dist * b.speed - b.v.dy) * min(1, dt * 4)
-            b.p.x += b.v.dx * dt; b.p.y += b.v.dy * dt + sin(b.phase) * 0.8
+            let desired = CGVector(dx:d.dx/dist*b.speed,dy:d.dy/dist*b.speed)
+            FlightMotion.steer(&b.p,&b.v,toward:desired,response:4,dt:dt)
+            b.p.y += sin(b.phase)*24*dt
             b.flap(dt)
             b.node.position = b.p
-            b.node.zRotation = max(-0.4, min(0.4, b.v.dx / 900))
+            b.node.zRotation += (max(-0.4, min(0.4, b.v.dx / 900))-b.node.zRotation)*(1-exp(-10*dt))
             if b.mode == .leaving {
                 if b.p.x < -60 || b.p.x > w + 60 || b.p.y > h + 60 || b.p.y < -60 { b.node.removeFromParent(); return false }
-            } else if !finishing && t > b.roostAt, let l = scene.randomLedge(hang: true) {
-                b.ledge = l
-                b.mode = .roosting
+            } else if !finishing && t > b.roostAt {
+                b.roostAt = t + .random(in: 1...3)
+                if let l = scene.randomLedge(hang: true) {
+                    b.ledge = l
+                    b.mode = .roosting
+                }
             } else if b.p.x < -200 || b.p.x > w + 200 {
                 b.target = CGPoint(x: w / 2, y: h * 0.6)
             }
@@ -195,7 +203,7 @@ final class BatsEffect: SceneEffect, Finishable {
         b.perch = nil
         b.ledge = nil
         b.node.isHidden = false
-        b.node.zRotation = 0
+        b.left.removeAllActions()
         b.body.zRotation = 0
         b.p = b.node.position
         b.v = CGVector(dx: .random(in: -200...200), dy: -.random(in: 60...160))    // drop, then fly
@@ -208,7 +216,7 @@ final class BatsEffect: SceneEffect, Finishable {
         if let p = b.perch { scene?.unperch(p) }
         b.perch = nil
         b.node.isHidden = false
-        b.node.zRotation = 0
+        b.left.removeAllActions()
         b.p = b.node.position
         b.mode = .leaving
         b.retarget = 0

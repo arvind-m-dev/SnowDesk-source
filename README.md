@@ -7,10 +7,39 @@ A cozy snowy-desktop app for macOS 14 (Sonoma) or newer. It lives in the menu ba
 - Snow that piles up on your windows, rain, storms, leaves, petals, fireflies, mist, clouds and shooting stars. Mix several at once.
 - Seasons (Winter, Spring, Summer, Autumn, Monsoon) that set the weather, trees and river, optionally following the calendar.
 - Festivals: Christmas, New Year, Valentine's Day, Easter, Holi, Halloween and Diwali, by date or by hand.
-- Birds that fly in, perch on windows (and on buttons, rows and dividers with Accessibility allowed) and hop about; bats that hang under ledges; butterflies; skiers and sledders that jump off window ledges; a river along the bottom.
+- 3D songbirds bank, glide, chase each other and perch on windows or accessible controls. Distant birds fly in loose flocks. Bats, butterflies and cicadas have separate controls.
+- Under **Wildlife**, switch on **Ice skaters**, **Skiers** or **Sledders**. Each rider varies its pace along the snow and window edges. To send one immediately, use **Actions**.
 - Seven snowman styles, 14 painted wallpapers, Christmas lights, a fireplace, a cozy room, Santa, a snowplough, frost and a snow globe.
 
-It never gets in your way: clicks and typing always go to your apps, things fade when the pointer is near, hold ⌘ to drag or click them, and press ⌃⌥S to hide everything. The Performance menu has a Battery Saver mode (used automatically in Low Power Mode).
+It never gets in your way: clicks and typing always go to your apps, things fade when the pointer is near, hold ⌘ to drag or click them, and press ⌃⌥S to hide everything. The Performance section has a Battery Saver mode (used automatically in Low Power Mode).
+
+## Desktop cats
+
+Open **Control Panel → Pets** to choose up to four adult cats and six kittens. The count sliders keep your selected animals when adding more. Use individual switches to pick a particular combination. Cats and kittens can invite one another to play tag. Each animal chooses its next action using energy, fatigue, nearby playmates and visible objects. A cat can change its mind during a climb and spring back down. Animals dig only where snow has settled. Each cat has its own size, energy and outfit. Turn it on and click its Fur colour well to change the base coat. Markings stay with the cat. Cats share the selected primary display. Hold ⌘ to drag one. Use **Wildlife → UI ledges** to request Accessibility access for extra perches.
+
+**Pets → Follow and play with pointer** lets one available cat follow movement across the display, then pause when the pointer stops. A nearby cat can bat at the pointer. Ordinary clicks pass through to the app beneath the cat. Hold ⌘ to drag a pet. Turning the switch off stops pursuit while keeping head and eye tracking.
+
+Cats can approach each other for a wrestling match, take turns grooming, cuddle or nap together. Confidence and sociability affect their choices. A surprise fall makes them warier for a while. The optional pet personality entries accept values from 0 to 1 for `confidence`, `sociability`, `curiosity`, `climbing`, `hunting`, `company`, `exploring` and `digging`. The strongest activity preference gets extra weight.
+
+Cats use only visible, reachable open tabs for climbing and jumping. If a tab closes, the cat drops to another exposed tab below or the ground. SnowDesk never creates a tab, box or platform for a cat. The optional festival gifts remain under **Festivals → Gifts**.
+
+For a quiet desktop, select one cat, zero kittens and **Pets → Chase surprise toys**. One toy drops at a time. Yarn trails a loose strand that follows the ball as it bounces. The **Ball and balloon size** slider covers 60% to 180%. The **Occasional bird** and **Mouse and mouse hole** switches control solo visits separately from the wildlife flock. A free cat watches it bounce, chases it and bats it away. A pause between rounds lets the cat do other things. Use **Weather → Snow** or the pet count sliders to add more activity whenever you like.
+
+Enable **Pets → Climb open tabs only** and **Exact tabs with Accessibility** to let cats use individual tabs reported by macOS. SnowDesk reads their positions without opening, selecting or closing tabs. If an app does not expose individual tabs or access is off, cats stay on the ground.
+
+## Rendering and power
+
+One or two cats render live SceneKit poses to small transparent Metal surfaces. Core Animation smooths movement between simulation updates. Larger groups share the main 3D view with wildlife and riders. Balanced and Saver modes sample process CPU time and adapt the refresh rate, down to 6 fps under load. Balanced targets about 6% of a core to leave room for bursts. Paused time is excluded from the calculation. Saver also reduces particle counts. Smooth mode requests 60 fps and bypasses adaptive throttling. Actual CPU use varies with hardware, display count, effects and interaction.
+
+## Gifts and greetings
+
+Use **Control Panel → Festivals**. **Gifts** controls Christmas presents and Santa drops. **Greetings** controls festival banners and gift messages independently. Both start off. Turning either off removes the matching content immediately.
+
+**Actions → Edit greeting** saves up to 100 characters and previews the message. **Replay greeting** replays it even outside festivals. **Reset greeting** restores the default text. Turn greetings off to hide all messages.
+
+Following a city keeps live weather in charge while seasons change the scenery. Picking weather manually ends city following. Festival weather and lights are temporary.
+
+The built-in Holi and Diwali dates run through 2035. To supply a regional date or a later year, quit SnowDesk and set a key such as `defaults write local.snowdesk.app festivalDates -dict-add diwali-2027 10-29`, then reopen it. The key uses `holi-YYYY` or `diwali-YYYY` and the value uses `MM-DD`. The tables use [Holi dates](https://trenderhq.com/holi-dates-for-the-next-100-years-2027-to-2126/) and [New Delhi Diwali dates](https://www.panchangguru.com/diwali-calendar).
 
 ## Install (no build needed)
 
@@ -33,6 +62,8 @@ curl -fsSL https://github.com/arvind-m-dev/SnowDesk/releases/latest/download/ins
    ```
    This makes `SnowDesk.app` (universal: Apple silicon and Intel) and `dist/SnowDesk.zip`.
    An app built on your own Mac opens without a Gatekeeper warning.
+
+Run `swift test` for the regression suite. For a release, publish the matching `dist/install.sh`, `dist/SnowDesk.zip` and `dist/SnowDesk.zip.sha256` together. The generated installer checks the archive against the digest embedded at build time. The app is ad-hoc signed.
 
 ## License
 

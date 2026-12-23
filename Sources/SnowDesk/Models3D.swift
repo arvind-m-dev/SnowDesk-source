@@ -3,6 +3,30 @@ import SceneKit
 
 /// Small 3D props (SceneKit, physically based) rendered once offscreen into sprite textures.
 enum Models3D {
+    static func clearCache() {
+        treeCache.removeAll()
+        leafCache.removeAll()
+        fireplaceCache = nil
+    }
+
+    // Spread cold SceneKit snapshots over separate turns on the main thread.
+    static func preparations(fire: Bool, trees: Bool, season: Season) -> [() -> Void] {
+        var jobs: [() -> Void] = []
+        if fire && fireplaceCache == nil { jobs.append { _ = fireplace(width: 150) } }
+        guard trees else { return jobs }
+        let winter = season == .winter
+        for i in 0...3 where winter || i != 1 {
+            let key = i * 10_000 + 120 + (winter ? 0 : 500_000)
+            if treeCache[key] == nil { jobs.append { _ = pine(variant: i, height: 120, snowy: winter) } }
+        }
+        if !winter {
+            for i in 0..<3 where leafCache["\(season.rawValue)-\(i)-120"] == nil {
+                jobs.append { _ = broadleaf(season: season, variant: i, height: 120) }
+            }
+        }
+        return jobs
+    }
+
     private static func pbr(_ c: NSColor, rough: CGFloat, metal: CGFloat = 0, emit: NSColor? = nil) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .physicallyBased

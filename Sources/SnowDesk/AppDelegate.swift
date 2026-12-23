@@ -15,11 +15,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var calendarTimer: Timer?
     private var hideKey: HotKey?
     private var hiddenAll = false
+    private lazy var pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
 
-    private var scenes: [SnowScene] { overlays.map(\.scene) }
+    var scenes: [SnowScene] { overlays.map(\.scene) }
     private var primary: SnowScene? { overlays.first?.scene }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        pressure.setEventHandler {
+            Bake.clearCache()
+            Models3D.clearCache()
+            Snowcat3D.clearCache()
+        }
+        pressure.resume()
+        decor.onFireChange = { [weak self] in
+            guard let self else { return }
+            self.primary?.treeTargets = self.decor.treeTargets
+            self.primary?.setFireWarmth(at: self.decor.fireX.map { $0 + (Displays.home?.frame.minX ?? 0) })
+        }
+        NotificationCenter.default.addObserver(self, selector:#selector(changedSetting(_:)),
+            name:Notification.Name("SnowDeskSettingsChanged"),object:nil)
+        // Review a model independently without starting another desktop overlay.
+        if let i = CommandLine.arguments.firstIndex(of:"--portrait-preview") {
+            studio.window.title = "SnowDesk  ·  Character Studio Preview"
+            studio.show()
+            if i+1 < CommandLine.arguments.count {
+                studio.load(URL(fileURLWithPath:CommandLine.arguments[i+1]))
+            }
+            return
+        }
         buildOverlays()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "SnowDesk")
@@ -30,23 +53,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         // Clicks anywhere (for presents and double-click-to-thaw). Mouse monitoring needs no special permission.
-        // Plain clicks always belong to your apps; SnowDesk only reacts to ⌘-clicks (sky effects like fireworks).
+        // Plain clicks reach apps even while the cat watches the cursor.
         // ⌘ over an object (snowman, present...) is caught by the overlay itself so it can be dragged.
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
+            guard let self, !self.hiddenAll, !self.asleep, !self.manuallyPaused else { return }
             let p = NSEvent.mouseLocation
-            if e.modifierFlags.contains(.command) { self?.scenes.forEach { $0.handleClick(globalPoint: p, count: e.clickCount) } }
-            if e.clickCount >= 2 { self?.scenes.forEach { $0.thawFrost() } }     // a double-click thaws every display
+            if e.modifierFlags.contains(.command) { self.scenes.filter { !$0.isPaused }.forEach { $0.handleClick(globalPoint: p, count: e.clickCount) } }
+            if e.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty && e.clickCount == 1 {
+                for scene in self.scenes where !scene.isPaused && scene.screenFrame.contains(p) {
+                    let local = CGPoint(x:p.x-scene.screenFrame.minX,y:p.y-scene.screenFrame.minY)
+                    for case let cat as CatTraversal in scene.effects.reversed() {
+                        if cat.tease(at:local,in:scene) { break }
+                    }
+                }
+            }
+            if e.clickCount >= 2 { self.scenes.forEach { $0.thawFrost() } }     // a double-click thaws every display
         }
 
         // Rest completely while the screen sleeps or is locked; follow Low Power Mode.
         let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(self, selector: #selector(screensAsleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
-        ws.addObserver(self, selector: #selector(screensAwake), name: NSWorkspace.screensDidWakeNotification, object: nil)
-        ws.addObserver(self, selector: #selector(screensAsleep), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-        ws.addObserver(self, selector: #selector(screensAwake), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(activityChanged(_:)), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(activityChanged(_:)), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(activityChanged(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(activityChanged(_:)), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         let dn = DistributedNotificationCenter.default()
-        dn.addObserver(self, selector: #selector(screensAsleep), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
-        dn.addObserver(self, selector: #selector(screensAwake), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+        dn.addObserver(self, selector: #selector(activityChanged(_:)), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dn.addObserver(self, selector: #selector(activityChanged(_:)), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyPerformance), name: .NSProcessInfoPowerStateDidChange, object: nil)
 
         // ⌃⌥S hides or shows everything.
@@ -59,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkCalendar()
         // Seasons and festivals change with the date: look again every hour.
         calendarTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkCalendar() }
+        screenTimer = Timer.scheduledTimer(withTimeInterval: 0.25,repeats:true) { [weak self] _ in self?.checkFullScreen() }
+        checkFullScreen()
         runDevArguments()
     }
 
@@ -68,10 +102,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     //   --render-wallpapers DIR                                         paint all wallpapers at 1920×1080 and quit
 
     private func runDevArguments() {
+        if CommandLine.arguments.contains("--character-studio") { openPortraitStudio() }
         let args = ProcessInfo.processInfo.arguments
         func value(_ flag: String, _ k: Int = 1) -> String? {
             guard let i = args.firstIndex(of: flag), i + k < args.count else { return nil }
             return args[i + k]
+        }
+        if args.contains("--request-access") {
+            log("Accessibility granted=\(UIPerches.requestAccess())")
+        }
+        if args.contains("--trace-pets") {
+            var remaining = 150
+            Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] timer in
+                remaining -= 1
+                guard remaining > 0, let self, let scene = self.primary else { timer.invalidate(); return }
+                let tabs = scene.individualTabs
+                let tabCount = scene.windowOrder.filter { $0.tabOwner != nil }.count
+                if let cat = scene.effect(of:CatTraversal.self) {
+                    let id = cat.standingOn ?? 0
+                    self.log("AX=\(UIPerches.trusted) tabs=\(tabs.count) bars=\(tabCount) cat=\(cat.mode) poses=\(cat.poseCount) x=\(Int(cat.position.x)) y=\(Int(cat.position.y)) shelf=\(id) onTab=\(tabs.contains(id)) toy=\(scene.playBall.toy.rawValue) ballHits=\(scene.playBall.hits) visitor=\(scene.visitors.kind?.rawValue ?? "none")")
+                }
+            }
         }
         if let dir = value("--render-wallpapers") {
             for i in Wallpapers.names.indices {
@@ -90,6 +141,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
                 for a in list.split(separator: ",").map(String.init) {
                     switch a {
+                    case "panel": openPanel()
+                    case "cat-pack":
+                        if let scene = primary {
+                            for p in PetRegistry.shared.profiles where p.species == "cat" && !p.isKitten && !scene.pets.contains(where: { $0.profile.id == p.id }) {
+                                scene.add(CatTraversal(scene,profile:p))
+                            }
+                        }
+                    case "cat-browser", "cat-jumps":
+                        guard let scene = primary, let cat = scene.effect(of:CatTraversal.self) else { continue }
+                        let browser = a == "cat-browser"
+                        let browsers: Set<String> = ["com.google.Chrome","com.apple.Safari","org.mozilla.firefox","com.microsoft.edgemac","com.brave.Browser"]
+                        var apps: [pid_t:String] = [:]
+                        var attempts = 0
+                        var first: CGWindowID?
+                        var jumped = false
+                        var crossing = false
+                        var nextTarget = 0
+                        Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak self, weak scene, weak cat] timer in
+                            guard let self, let scene, let cat, attempts < 900 else { timer.invalidate(); return }
+                            guard !scene.isPaused else { return }
+                            attempts += 1
+                            if crossing && cat.mode == .jump { jumped = true }
+                            // Check actual landings immediately. Only plan one route per
+                            // half-second, even if Chrome has many unreachable tabs.
+                            if let id = cat.standingOn, let window = scene.windowOrder.first(where:{ $0.id == id }) {
+                                if browser, scene.individualTabs.contains(id), let owner = window.tabOwner,
+                                   let pid = scene.windowOrder.first(where:{ $0.id == owner })?.pid,
+                                   let app = NSRunningApplication(processIdentifier:pid)?.bundleIdentifier,
+                                   browsers.contains(app) {
+                                    self.log("Confirmed landing on AX tab \(id) in \(app)")
+                                    timer.invalidate()
+                                    return
+                                }
+                                if !browser && scene.individualTabs.contains(id) {
+                                    if let first, first != id, jumped {
+                                        self.log("Confirmed jump from tab \(first) to \(id)")
+                                        timer.invalidate()
+                                        return
+                                    }
+                                    if first != id { first = id; crossing = false; jumped = false }
+                                    if !crossing && [.rest,.stroll,.shake,.observe].contains(cat.mode) {
+                                        crossing = cat.crossWindow(scene)
+                                    }
+                                    return
+                                }
+                            }
+                            guard attempts % 5 == 0, !crossing, !cat.hasDestination,
+                                  [.rest,.peek,.stroll,.observe].contains(cat.mode) else { return }
+                            let tabIDs = scene.individualTabs
+                            let targets = scene.windowOrder.filter { window in
+                                if !browser { return tabIDs.contains(window.id) }
+                                guard tabIDs.contains(window.id), let owner = window.tabOwner,
+                                      let pid = scene.windowOrder.first(where:{ $0.id == owner })?.pid else { return false }
+                                if apps[pid] == nil { apps[pid] = NSRunningApplication(processIdentifier:pid)?.bundleIdentifier }
+                                return browsers.contains(apps[pid] ?? "")
+                            }
+                            guard !targets.isEmpty else { return }
+                            let w = targets[nextTarget % targets.count]
+                            nextTarget += 1
+                            guard let rect = scene.windows[w.id]?.rect else { return }
+                            let edge = cat.position.x < rect.midX ? rect.minX+18 : rect.maxX-18
+                            _ = cat.explore(scene,near:CGPoint(x:edge,y:rect.maxY))
+                        }
+                    case "cat-mouse", "cat-visitor", "cat-toy", "cat-yarn":
+                        guard let scene = primary, let cat = scene.effect(of:CatTraversal.self) else { continue }
+                        cat.drag(to:CGPoint(x:scene.size.width*0.5,y:10),in:scene)
+                        cat.release(in:scene)
+                        // Wait for the landing and shake to finish, even at low frame rates.
+                        var remaining = 100
+                        Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak scene, weak cat] timer in
+                            guard let scene, let cat, remaining > 0 else { timer.invalidate(); return }
+                            guard !scene.isPaused else { return }
+                            remaining -= 1
+                            guard cat.canChaseBall, !scene.playBall.active, scene.visitors.kind == nil else { return }
+                            timer.invalidate()
+                            if a == "cat-yarn" {
+                                // The toy bag contains one of each kind in random order.
+                                // Select yarn before presenting the first frame of this demo.
+                                for _ in PlayBall.Toy.allCases {
+                                    scene.playBall.drop(for:cat,in:scene)
+                                    if scene.playBall.toy == .yarn { break }
+                                    scene.playBall.clear()
+                                }
+                            } else if a == "cat-toy" { scene.playBall.drop(for:cat,in:scene) }
+                            else { scene.visitors.appear(a == "cat-mouse" ? .mouse : .bird,near:cat,in:scene) }
+                        }
+                    case "cat-tab", "cat-climb":
+                        if let scene = primary { _ = scene.effect(of:CatTraversal.self)?.explore(scene) }
+                    case "cat-nap": primary?.pets.forEach { $0.nap() }
+                    case "cat-steal":
+                        if let sc = primary {
+                            sc.snowmen.build(.classic,in:sc,at:sc.size.width/2)
+                            DispatchQueue.main.asyncAfter(deadline:.now()+2) { _ = sc.effect(of:CatTraversal.self)?.fetch(sc) }
+                        }
                     case "santa": primary?.callSanta()
                     case "bury": bury()
                     case "plough": plough()
@@ -138,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     case "lights": scenes.forEach { $0.setLights(.twinkle) }
                     case "globe": globe()
                     case "room": room.show()
+                    case "skater": primary?.sendRider(.skater)
                     case "skier": primary?.sendRider(.skier)
                     case "forest": settings.treeStyle = 2; applyDecor()
                     case "grabtest":
@@ -213,6 +359,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let delay = Double(value("--snapshot", 2) ?? "") ?? 6
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
                 for (i, sc) in scenes.enumerated() {
+                    for cat in sc.pets.compactMap({ $0 as? CatTraversal }) {
+                        log("cat \(cat.profile.id) \(cat.mode) \(cat.position)")
+                    }
+                    log("overlay fps=\(sc.view?.preferredFramesPerSecond ?? 0) actors=\(sc.animalStage.actors.childNodes.count)")
+                    if let cats = sc.animalStage.motion {
+                        log("motion cats=\(cats.count) glides=\(cats.glides)")
+                    }
+                    log("ball active=\(sc.playBall.active) hits=\(sc.playBall.hits)")
+                    log("tab ledges=\(sc.windowOrder.filter { $0.tabOwner != nil }.count) exact=\(UIPerches.precise && UIPerches.trusted)")
                     let kinds = sc.effects.map { String(describing: type(of: $0)) }
                     let bats = sc.perched.filter { abs($0.node.zRotation - .pi) < 0.01 }.count
                     log("scene\(i): hangingBats=\(bats) perchedNodes=\(sc.perched.count)")
@@ -221,7 +376,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for (i, o) in overlays.enumerated() {
                     guard let view = o.window.contentView as? SKView,
                           let img = view.texture(from: o.scene, crop: o.scene.frame)?.cgImage() else { continue }
-                    savePNG(img, URL(fileURLWithPath: dir).appendingPathComponent("overlay-\(i).png"), backdrop: true)
+                    savePNG(img, URL(fileURLWithPath: dir).appendingPathComponent("overlay-\(i).png"), backdrop: true, view:view)
+                }
+                if let bar = panel?.titlebarAccessoryViewControllers.first?.view,
+                   let image = bar.bitmapImageRepForCachingDisplay(in:bar.bounds) {
+                    bar.cacheDisplay(in:bar.bounds,to:image)
+                    if let cg = image.cgImage { savePNG(cg,URL(fileURLWithPath:dir).appendingPathComponent("actions.png")) }
+                }
+                if let content = panel?.contentView, let image = content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+                    content.cacheDisplay(in:content.bounds,to:image)
+                    if let cg = image.cgImage { savePNG(cg,URL(fileURLWithPath:dir).appendingPathComponent("panel.png")) }
                 }
                 room.snapshot().map { savePNG($0, URL(fileURLWithPath: dir).appendingPathComponent("room.png")) }
                 decor.snapshot().map { savePNG($0, URL(fileURLWithPath: dir).appendingPathComponent("decor.png"), backdrop: true) }
@@ -231,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func log(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 
-    private func savePNG(_ img: CGImage, _ url: URL, backdrop: Bool = false) {
+    private func savePNG(_ img: CGImage, _ url: URL, backdrop: Bool = false, view: SKView? = nil) {
         var out = img
         if backdrop, let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0,
                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
@@ -242,6 +406,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sx = CGFloat(img.width) / (primary?.size.width ?? 1)
             for w in primary?.visibleWindows ?? [] { ctx.stroke(w.rect.applying(CGAffineTransform(scaleX: sx, y: sx)), width: 2) }
             ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+            if let view {
+                for v in view.subviews.compactMap({ $0 as? PetViewport }) where !v.isHidden {
+                    guard let pet = v.snapshot().cgImage(forProposedRect:nil, context:nil, hints:nil) else { continue }
+                    var f = v.frame
+                    if view.isFlipped { f.origin.y = view.bounds.height-f.maxY }
+                    ctx.draw(pet,in:f.applying(CGAffineTransform(scaleX:CGFloat(img.width)/view.bounds.width,
+                                                               y:CGFloat(img.height)/view.bounds.height)))
+                }
+                for cats in view.subviews.compactMap({ $0 as? CatMotionView }) {
+                    cats.drawSnapshot(in:ctx,scale:CGSize(width:CGFloat(img.width)/view.bounds.width,
+                                                         height:CGFloat(img.height)/view.bounds.height))
+                }
+            }
             out = ctx.makeImage() ?? img
         }
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return }
@@ -253,7 +430,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func buildOverlays() {
         // Keep long-lived toggles across rebuilds.
+        fullScreenIDs.removeAll()
         for o in overlays {                     // shut the old ones down properly (mic, effects, window)
+            o.scene.pets.forEach { $0.detach() }
             o.scene.setLights(.off)
             Retire.window(o.window)
         }
@@ -278,9 +457,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let view = OverlaySKView(frame: NSRect(origin: .zero, size: frame.size))
             view.allowsTransparency = true
             view.ignoresSiblingOrder = true
-            view.preferredFramesPerSecond = Performance.current.fps
+            view.preferredFramesPerSecond = Performance.current == .smooth ? 60 : frameBudget.fps
 
             let scene = SnowScene(screenFrame: frame, isPrimary: i == 0)
+            scene.safeTop = max(screen.safeAreaInsets.top,frame.maxY-screen.visibleFrame.maxY)
             scene.enabled = settings.snowing
             scene.weathers = settings.weathers
             scene.targetFlakes = settings.intensity.flakeCount
@@ -290,6 +470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.setFrame(frame, display: true)
             window.orderFrontRegardless()
             overlays.append((window, scene))
+            scene.animalStage.setRate(view.preferredFramesPerSecond)
+            CatMenu.attach(to: scene)
+            scene.syncCicadas()
 
             if settings.lightsMode != .off { scene.setLights(settings.lightsMode) }
             DispatchQueue.main.async { [settings] in
@@ -297,13 +480,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 scene.setEvent(settings.activeEvent)
             }
             if hiddenAll { window.orderOut(nil) }
-            if hiddenAll || asleep { scene.isPaused = true; view.isPaused = true }
+            if hiddenAll || asleep || manuallyPaused { scene.isPaused = true; view.isPaused = true }
         }
     }
 
-    @objc private func screensChanged() {
+    @objc func screensChanged() {
         buildOverlays()
         room.rebuildForScreenChange()
+        updatePaused()
         decor.rebuildForScreenChange(fire: settings.fireplace, trees: settings.treeStyle, river: settings.scenery.contains(.river), season: settings.season)
         applyDecor()
         decor.setHidden(hiddenAll)
@@ -314,8 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if ProcessInfo.processInfo.arguments.contains("--skip-decor") { return }
         decor.apply(fire: settings.fireplace, trees: settings.treeStyle, river: settings.scenery.contains(.river), season: settings.season)
         decor.setHidden(hiddenAll)
-        decor.setPaused(hiddenAll || asleep)
-        primary?.setFireWarmth(at: decor.fireX.map { $0 + (Displays.home?.frame.minX ?? 0) })
+        decor.setPaused(hiddenAll || asleep || manuallyPaused)
     }
 
     // MARK: - Menu (rebuilt every time it opens, so checkmarks are always current)
@@ -323,223 +506,163 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        let hide = item(hiddenAll ? "Show SnowDesk" : "Hide SnowDesk for Now", #selector(toggleHidden))
-        hide.keyEquivalent = "s"
+        let hide = item(hiddenAll ? "Show All" : "Hide All", #selector(toggleHidden))
+        if hideKey?.registered == true { hide.keyEquivalent = "s" }
+        else { hide.toolTip = "System shortcut unavailable" }
         hide.keyEquivalentModifierMask = [.control, .option]
+        menu.addItem(item("Open Control Panel", #selector(openPanel)))
+        menu.addItem(item("Character Studio…", #selector(openPortraitStudio)))
         menu.addItem(hide)
-        menu.addItem(.separator())
-        menu.addItem(item("Let It Snow", #selector(toggleEnabled), on: settings.snowing))
-
-        let weather = NSMenu()
-        weather.addItem(item("Mix Several Weathers", #selector(toggleMix), on: settings.mixWeathers))
-        weather.addItem(.separator())
-        let chosen = settings.weathers
-        for (i, k) in WeatherKind.allCases.enumerated() {
-            let it = item(k.title, #selector(pickWeather(_:)), on: k == .clear ? chosen.isEmpty : chosen.contains(k))
-            it.tag = i
-            weather.addItem(it)
-        }
-        weather.addItem(.separator())
-        if let summary = WeatherService.shared.lastSummary ?? settings.cityName.map({ "Following \($0)" }) {
-            let info = NSMenuItem(title: summary, action: nil, keyEquivalent: "")
-            info.isEnabled = false
-            weather.addItem(info)
-            weather.addItem(item("Stop Following the Weather", #selector(stopFollowing)))
-        }
-        weather.addItem(item(settings.cityName == nil ? "Follow the Weather in My City…" : "Change City…", #selector(followCity)))
-        menu.addItem(submenu(settings.mixWeathers && chosen.count > 1 ? "Weather (\(chosen.count) mixed)" : "Weather", weather))
-
-        let seasons = NSMenu()
-        seasons.addItem(item("Follow the Calendar", #selector(toggleAutoSeason), on: settings.autoSeason))
-        seasons.addItem(.separator())
-        for (i, se) in Season.allCases.enumerated() {
-            let it = item(se.title, #selector(pickSeason(_:)), on: settings.season == se)
-            it.tag = i
-            seasons.addItem(it)
-        }
-        seasons.addItem(.separator())
-        seasons.addItem(item("Change Wallpaper Too", #selector(toggleThemeWallpaper), on: settings.themeWallpaper))
-        menu.addItem(submenu("Season: \(settings.season.title)", seasons))
-
-        let events = NSMenu()
-        let today = EventKind.on().map { " (now: \($0.title))" } ?? ""
-        let auto = item("Automatic by Date" + today, #selector(pickEvent(_:)), on: settings.eventChoice == "auto")
-        auto.representedObject = "auto"
-        events.addItem(auto)
-        let none = item("None", #selector(pickEvent(_:)), on: settings.eventChoice == "")
-        none.representedObject = ""
-        events.addItem(none)
-        events.addItem(.separator())
-        for ev in EventKind.allCases {
-            let it = item(ev.title, #selector(pickEvent(_:)), on: settings.eventChoice == ev.rawValue)
-            it.representedObject = ev.rawValue
-            events.addItem(it)
-        }
-        menu.addItem(submenu("Events and Festivals", events))
-
-        let nature = NSMenu()
-        for (i, sc) in Scenery.allCases.enumerated() {
-            let it = item(sc.title, #selector(toggleScenery(_:)), on: settings.scenery.contains(sc))
-            it.tag = i
-            nature.addItem(it)
-        }
-        nature.addItem(.separator())
-        nature.addItem(item("Birds and Bats Perch on Buttons, Rows and Lines", #selector(toggleUIPerches), on: UIPerches.allowed))
-        nature.addItem(.separator())
-        nature.addItem(item("Send a Skier Now", #selector(sendSkier)))
-        nature.addItem(item("Send a Sledder Now", #selector(sendSledder)))
-        menu.addItem(submenu("Nature and Life", nature))
-
-        let builds = NSMenu()
-        for st in SnowmanStyle.allCases {
-            let it = item(st.title, #selector(buildSnowman(_:)))
-            it.tag = st.rawValue
-            builds.addItem(it)
-        }
-        builds.addItem(.separator())
-        builds.addItem(item("Surprise Me", #selector(buildSnowman(_:))))
-        builds.items.last?.tag = -1
-        builds.addItem(item("Knock Them All Down", #selector(knockSnowmen)))
-        let tip = NSMenuItem(title: "Click a snowman to knock it over", action: nil, keyEquivalent: "")
-        tip.isEnabled = false
-        builds.addItem(tip)
-        menu.addItem(submenu("Build a Snowman", builds))
-
-        let intensity = NSMenu()
-        for level in Intensity.allCases {
-            let it = item(level.title, #selector(setIntensity(_:)), on: settings.intensity == level)
-            it.tag = level.rawValue
-            intensity.addItem(it)
-        }
-        menu.addItem(submenu("Intensity", intensity))
-
-        menu.addItem(.separator())
-        menu.addItem(item("Call Santa", #selector(callSanta)))
-        menu.addItem(item("Bury My Desktop in Snow", #selector(bury)))
-        menu.addItem(item("Send in the Snowplough", #selector(plough)))
-        menu.addItem(item("Freeze the Screen", #selector(freeze), on: primary?.isFrozen ?? false))
-        menu.addItem(item("Light the Fireplace", #selector(toggleFire), on: settings.fireplace))
-        let trees = NSMenu()
-        for (i, name) in ["Off", "A Few Trees", "Small Forest"].enumerated() {
-            let it = item(name, #selector(setTrees(_:)), on: settings.treeStyle == i)
-            it.tag = i
-            trees.addItem(it)
-        }
-        menu.addItem(submenu("Trees Along the Bottom", trees))
-
-        let lights = NSMenu()
-        for m in LightsMode.allCases {
-            let it = item(m.title, #selector(setLights(_:)), on: settings.lightsMode == m)
-            it.tag = m.rawValue
-            lights.addItem(it)
-        }
-        menu.addItem(submenu("Christmas Lights", lights))
-
-        let roomMenu = NSMenu()
-        roomMenu.addItem(item("Show Cozy Room on Desktop (covers wallpaper)", #selector(toggleRoom), on: room.isShown))
-        roomMenu.addItem(item("Decorate My Tree…", #selector(decorate)))
-        roomMenu.addItem(.separator())
-        for (i, name) in CozyRoom.themes.enumerated() {
-            let it = item(name, #selector(pickRoom(_:)), on: settings.roomTheme == i)
-            it.tag = i
-            roomMenu.addItem(it)
-        }
-        menu.addItem(submenu("Christmas Tree", roomMenu))
-
-        let walls = NSMenu()
-        for (g, (heading, indices)) in Wallpapers.groups.enumerated() {
-            if g > 0 { walls.addItem(.separator()) }
-            walls.addItem(NSMenuItem.sectionHeader(title: heading))
-            for i in indices {
-                let it = item(Wallpapers.names[i], #selector(pickWallpaper(_:)))
-                it.tag = i
-                walls.addItem(it)
-            }
-        }
-        menu.addItem(submenu("Wallpapers", walls))
-
-        menu.addItem(item("Snow Globe", #selector(globe)))
-        menu.addItem(item("Shake Off All Snow", #selector(clearSnow)))
-
-        menu.addItem(.separator())
-        if NSScreen.screens.count > 1 {
-            let displays = NSMenu()
-            let chosen = Displays.active.count == 1 ? Displays.active[0].displayID : 0
-            let all = item("All Displays", #selector(pickDisplay(_:)), on: chosen == 0)
-            all.representedObject = NSNumber(value: 0)
-            displays.addItem(all)
-            displays.addItem(.separator())
-            for (i, s) in NSScreen.screens.enumerated() {
-                let it = item(s.localizedName + (i == 0 ? " (main)" : ""), #selector(pickDisplay(_:)), on: chosen == s.displayID)
-                it.representedObject = NSNumber(value: s.displayID)
-                displays.addItem(it)
-            }
-            menu.addItem(submenu("Show On", displays))
-        }
-        let perf = NSMenu()
-        for p in Performance.allCases {
-            let it = item(p.title, #selector(setPerformance(_:)), on: Performance.chosen == p)
-            it.tag = p.rawValue
-            perf.addItem(it)
-        }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled {
-            perf.addItem(.separator())
-            let note = NSMenuItem(title: "Low Power Mode is on: using Battery Saver", action: nil, keyEquivalent: "")
-            note.isEnabled = false
-            perf.addItem(note)
-        }
-        menu.addItem(submenu("Performance", perf))
-        menu.addItem(item("Sounds", #selector(toggleSounds), on: settings.sounds))
-        menu.addItem(item("Santa Drops By Now and Then", #selector(toggleSantaVisits), on: settings.santaVisits))
-        menu.addItem(item("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
-
-        let tips = NSMenu()
-        for t in ["Shake a window to knock its snow off",
-                  "Sweep the pointer through snow to dig it",
-                  "Hold ⌥ and sweep through snow to roll a snowball",
-                  "Let go of ⌥ to drop it; stack three for a snowman",
-                  "Fling it while letting go to throw a snowball",
-                  "Shake the mouse for a snow globe",
-                  "Plain clicks always go to your apps; things fade when the pointer is near",
-                  "Hold ⌘ and drag a snowman, present or decoration to move it",
-                  "⌘-click a present to open it, or a snowman to knock it over",
-                  "⌘-click the sky during New Year, Diwali or Holi",
-                  "Move the pointer near a perched bird or hanging bat to scare it off",
-                  "Press ⌃⌥S to hide or show SnowDesk",
-                  "Frozen screen: move the pointer to scrape, double-click to thaw"] {
-            let it = NSMenuItem(title: t, action: nil, keyEquivalent: "")
-            it.isEnabled = false
-            tips.addItem(it)
-        }
-        menu.addItem(submenu("Tips", tips))
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit SnowDesk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(item(manuallyPaused ? "Resume" : "Pause", #selector(togglePause)))
+        menu.addItem(NSMenuItem(title:"Quit",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q"))
     }
 
-    private func item(_ title: String, _ action: Selector, on: Bool = false) -> NSMenuItem {
+    private(set) var panel: NSWindow?
+    private var manuallyPaused = false
+    private var fullScreenIDs = Set<ObjectIdentifier>()
+    private var screenTimer: Timer?
+    private var nextCoverCheck: TimeInterval = 0
+    private var frameBudget = FrameBudget()
+
+    private lazy var studio = PortraitStudio { [weak self] in self?.primary }
+    @objc func openPortraitStudio() { studio.show() }
+
+    @objc func openPanel() {
+        if panel == nil { panel = ControlPanel.window(app: self); installPalette() }
+        NSApp.activate(ignoringOtherApps:true)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+
+    private var queuedWildlife: DispatchWorkItem?
+    private var changedWildlife = Set<Scenery>()
+    @objc func changedSetting(_ note: Notification) {
+        guard let key = note.object as? String else { return }
+        if let p = PetRegistry.shared.profiles.first(where: { p in
+            ["Shown","Energy","Size","Outfit","Fur"].contains { p.key($0) == key }
+        }) {
+            if key == p.key("Fur") {
+                (primary?.pets.first { $0.profile.id == p.id } as? CatTraversal)?.recolor()
+            } else if key == p.key("Size") {
+                primary?.pets.first { $0.profile.id == p.id }?.resize()
+                if p.id == "midnight" { primary?.cat?.resize() }
+            } else if key == p.key("Energy") {
+                if p.id == "midnight" { primary?.cat?.energy = p.energyFactor }
+            } else if let scene = primary {
+                if p.id == "midnight" && key == p.key("Outfit") { scene.setCat(false) }
+                PetRegistry.shared.sync(scene,replacing:p.id)
+            }
+            return
+        }
+        switch key {
+        case "catCursorPlay":
+            let enabled = UserDefaults.standard.bool(forKey:key)
+            scenes.forEach { $0.cursorPlayEnabled = enabled }
+        case "catBallSize": primary?.playBall.resize()
+        case "catBall": if !PlayBall.enabled { primary?.playBall.clear() }
+        case "catCount": if let scene = primary { PetRegistry.shared.sync(scene) }
+        case "cicadasShown","cicadasCount": scenes.forEach { $0.syncCicadas() }
+        case "toggleLogin": toggleLogin()
+        case "catExactTabs": if UIPerches.precise { UIPerches.requestAccess() }
+        case "toggleLedges": toggleUIPerches()
+        case "lightweightCat": if let scene = primary { PetRegistry.shared.sync(scene) }
+        case "cp.birdsAmount","cp.batsAmount","cp.butterfliesAmount":
+            changedWildlife.insert(key == "cp.birdsAmount" ? .birds : key == "cp.batsAmount" ? .bats : .butterflies)
+            queuedWildlife?.cancel()
+            let job = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let scenery = self.settings.scenery
+                let remaining = scenery.subtracting(self.changedWildlife)
+                self.changedWildlife.removeAll()
+                for scene in self.scenes {
+                    scene.setScenery(remaining)
+                    scene.setScenery(scenery)
+                }
+            }
+            queuedWildlife = job
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.18,execute:job)
+        case "scenery":
+            scenes.forEach { $0.setScenery(settings.scenery) }
+            applyDecor()
+        case "weathers":
+            WeatherService.shared.stop()
+            UserDefaults.standard.removeObject(forKey:"weathersBeforeEvent")
+            scenes.forEach { $0.weathers = settings.weathers }
+        case "snowing": scenes.forEach { $0.enabled = settings.snowing }
+        case "intensity","performance": applyPerformance()
+        case "giftsEnabled": refreshGifts()
+        case "greetingsEnabled","customGreeting": replayGreeting()
+        case "eventChoice":
+            applyEvent(settings.activeEvent)
+            UserDefaults.standard.set(settings.activeEvent?.rawValue ?? "",forKey:"lastEvent")
+        case "season":
+            settings.autoSeason = false
+            applySeason(settings.season,wallpaper:settings.themeWallpaper)
+        case "autoSeason": if settings.autoSeason { checkCalendar(force:true) }
+        case "fireplace","treeStyle": applyDecor()
+        case "lightsMode":
+            UserDefaults.standard.removeObject(forKey:"lightsBeforeEvent")
+            scenes.forEach { $0.setLights(settings.lightsMode) }
+        case "roomShown": settings.roomShown ? room.show() : room.hide()
+        case "roomTheme": room.setTheme(settings.roomTheme)
+        case "sounds": Sound.shared.soundsChanged()
+        case "displayID": screensChanged()
+        default: break
+        }
+    }
+
+    @objc func togglePause() {
+        manuallyPaused.toggle()
+        updatePaused()
+    }
+
+    private func checkFullScreen() {
+        guard !hiddenAll, !asleep, !manuallyPaused else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let mode = Performance.current
+        // React to CPU bursts without increasing WindowServer polling.
+        if now >= nextCoverCheck {
+            nextCoverCheck = now + 0.74
+            // Share a recent scene poll. Covered displays still poll independently.
+            let snapshot = WindowTracker.snapshot(interval:max(mode.poll,0.22))
+            let ids = Set(scenes.filter { DesktopSurfaces.covers($0.screenFrame,windows:snapshot) }.map(ObjectIdentifier.init))
+            if ids != fullScreenIDs {
+                fullScreenIDs = ids
+                updatePaused()
+            }
+        }
+        guard fullScreenIDs.count < overlays.count, mode != .smooth else { return }
+        let previous = frameBudget.fps
+        let rate = frameBudget.sample(wall:now,cpu:FrameBudget.processSeconds(),mode:mode)
+        for overlay in overlays where overlay.scene.animalStage.motion?.poseRate != frameBudget.poseRate {
+            overlay.scene.animalStage.motion?.poseRate = frameBudget.poseRate
+        }
+        guard rate != previous else { return }
+        for overlay in overlays {
+            if let view = overlay.window.contentView as? SKView, view.preferredFramesPerSecond != rate {
+                view.preferredFramesPerSecond = rate
+            }
+            overlay.scene.animalStage.setRate(rate)
+        }
+    }
+
+    func item(_ title: String, _ action: Selector, on: Bool = false) -> NSMenuItem {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
         it.target = self
         it.state = on ? .on : .off
         return it
     }
 
-    private func submenu(_ title: String, _ menu: NSMenu) -> NSMenuItem {
-        let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        it.submenu = menu
-        return it
-    }
-
     // MARK: - Actions
 
-    @objc private func toggleEnabled() {
+    @objc func toggleEnabled() {
         settings.snowing.toggle()
         scenes.forEach { $0.enabled = settings.snowing }
     }
 
-    @objc private func pickWeather(_ sender: NSMenuItem) {
+    @objc func pickWeather(_ sender: NSMenuItem) {
         let k = WeatherKind.allCases[sender.tag]
         UserDefaults.standard.removeObject(forKey: "weathersBeforeEvent")      // the user's own choice now wins
-        if WeatherService.shared.isFollowing { WeatherService.shared.stop() }
+        WeatherService.shared.stop()
         var set = settings.weathers
         if k == .clear {
             set = []
@@ -552,7 +675,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setWeather(_ kind: WeatherKind, fromService: Bool) {
-        if !fromService && WeatherService.shared.isFollowing { WeatherService.shared.stop() }
+        if !fromService { WeatherService.shared.stop() }
+        UserDefaults.standard.removeObject(forKey: "weathersBeforeEvent")
         setWeathers(kind == .clear ? [] : [kind])
     }
 
@@ -561,37 +685,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scenes.forEach { $0.weathers = set }
     }
 
-    @objc private func setPerformance(_ sender: NSMenuItem) {
+    @objc func setPerformance(_ sender: NSMenuItem) {
         Performance.chosen = Performance(rawValue: sender.tag) ?? .balanced
         applyPerformance()
     }
 
-    @objc private func applyPerformance() {
+    @objc func applyPerformance() {
         DispatchQueue.main.async { [self] in
+            room.updatePerformance()
             let p = Performance.current
             for o in overlays {
-                (o.window.contentView as? SKView)?.preferredFramesPerSecond = p.fps
+                let rate = p == .smooth ? p.fps : min(frameBudget.fps, p == .saver ? 12 : 30)
+                (o.window.contentView as? SKView)?.preferredFramesPerSecond = rate
+                o.scene.animalStage.setRate(rate)
                 o.scene.pollInterval = p.poll
                 o.scene.targetFlakes = settings.intensity.flakeCount
             }
         }
     }
 
-    private var asleep = false
-    @objc private func screensAsleep() { asleep = true; updatePaused() }
-    @objc private func screensAwake() { asleep = false; updatePaused() }
+    private var inactivity = Inactivity()
+    private var asleep: Bool { inactivity.paused }
+    @objc func activityChanged(_ notification: Notification) {
+        inactivity.receive(notification.name)
+        updatePaused()
+    }
 
     /// Nothing is drawn while hidden, asleep or locked, so SpriteKit stops entirely (no CPU, no GPU).
     private func updatePaused() {
-        let stop = hiddenAll || asleep
+        frameBudget.reset()
+        let globalStop = hiddenAll || asleep || manuallyPaused
         for o in overlays {
+            let covered = fullScreenIDs.contains(ObjectIdentifier(o.scene))
+            let stop = globalStop || covered
+            if stop { o.scene.cancelGrab() }
+            else if Performance.current != .smooth {
+                (o.window.contentView as? SKView)?.preferredFramesPerSecond = frameBudget.fps
+                o.scene.animalStage.setRate(frameBudget.fps)
+                o.scene.animalStage.motion?.poseRate = frameBudget.poseRate
+            }
+            // Set the wake rate before showing the window and scheduling
+            // the first redraw. Avoid repeatedly ordering a hidden panel out.
+            if hiddenAll || covered {
+                if o.window.isVisible { o.window.orderOut(nil) }
+            } else if !o.window.isVisible { o.window.orderFrontRegardless() }
             o.scene.isPaused = stop
             (o.window.contentView as? SKView)?.isPaused = stop
         }
+        let stop = globalStop || primary.map { fullScreenIDs.contains(ObjectIdentifier($0)) } == true
         decor.setPaused(stop)
+        room.updateVisibility(hidden: hiddenAll, paused: stop)
+        MicBeat.shared.suspended = globalStop || fullScreenIDs.count == scenes.count
+        Sound.shared.setPaused(stop)
     }
 
-    @objc private func toggleHidden() {
+    @objc func toggleHidden() {
         hiddenAll.toggle()
         for o in overlays {
             if hiddenAll { o.window.orderOut(nil) } else { o.window.orderFrontRegardless() }
@@ -600,64 +748,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updatePaused()
     }
 
-    @objc private func toggleMix() { settings.mixWeathers.toggle() }
+    @objc func toggleMix() { settings.mixWeathers.toggle() }
 
     // MARK: Seasons, events, nature
 
     /// Dress everything for a season: weather, scenery, trees, river and (optionally) wallpaper.
     private func applySeason(_ se: Season, wallpaper: Bool) {
         settings.season = se
-        if !settings.snowing { settings.snowing = true; scenes.forEach { $0.enabled = true } }
-        setWeathers(se.weathers)
+        if !settings.snowing && !WeatherService.shared.isFollowing { settings.snowing = true; scenes.forEach { $0.enabled = true } }
+        // A city owns the weather until stopped. Seasons still control scenery.
+        if !WeatherService.shared.isFollowing {
+            let defaults = UserDefaults.standard
+            if defaults.object(forKey: "weathersBeforeEvent") != nil {
+                defaults.set(se.weathers.map(\.rawValue), forKey: "weathersBeforeEvent")
+            } else {
+                setWeathers(se.weathers)
+            }
+        }
         settings.scenery = se.scenery
         scenes.forEach { $0.setScenery(se.scenery) }
         if settings.treeStyle == 0 { settings.treeStyle = 2 }
         applyDecor()
-        if wallpaper { setWallpaper(se.wallpaper) }
+        if wallpaper { setWallpaper(settings.activeEvent?.wallpaper ?? se.wallpaper) }
     }
 
-    @objc private func pickSeason(_ sender: NSMenuItem) {
+    @objc func pickSeason(_ sender: NSMenuItem) {
         settings.autoSeason = false
         applySeason(Season.allCases[sender.tag], wallpaper: settings.themeWallpaper)
     }
 
-    @objc private func toggleAutoSeason() {
+    @objc func toggleAutoSeason() {
         settings.autoSeason.toggle()
         if settings.autoSeason { checkCalendar(force: true) }
     }
 
-    @objc private func toggleThemeWallpaper() { settings.themeWallpaper.toggle() }
+    @objc func toggleThemeWallpaper() { settings.themeWallpaper.toggle() }
 
-    private func applyEvent(_ ev: EventKind?) {
+    func applyEvent(_ ev: EventKind?) {
         scenes.forEach { $0.setEvent(ev) }
         let ud = UserDefaults.standard
-        guard let ev else {
-            // The festival is over: put back the weather and lights it replaced.
-            if let saved = ud.array(forKey: "weathersBeforeEvent") as? [String] {
-                setWeathers(Set(saved.compactMap(WeatherKind.init(rawValue:))))
-                ud.removeObject(forKey: "weathersBeforeEvent")
-            }
-            if ud.object(forKey: "lightsBeforeEvent") != nil {
-                let m = LightsMode(rawValue: ud.integer(forKey: "lightsBeforeEvent")) ?? .off
-                settings.lightsMode = m
-                scenes.forEach { $0.setLights(m) }
-                ud.removeObject(forKey: "lightsBeforeEvent")
-            }
-            return
+        // Always unwind the previous event, including direct event-to-event changes.
+        if let saved = ud.array(forKey: "weathersBeforeEvent") as? [String] {
+            setWeathers(Set(saved.compactMap(WeatherKind.init(rawValue:))))
+            ud.removeObject(forKey: "weathersBeforeEvent")
         }
-        if let w = ev.weathers {
-            if ud.object(forKey: "weathersBeforeEvent") == nil { ud.set(settings.weathers.map(\.rawValue), forKey: "weathersBeforeEvent") }
+        if ud.object(forKey: "lightsBeforeEvent") != nil {
+            let m = LightsMode(rawValue: ud.integer(forKey: "lightsBeforeEvent")) ?? .off
+            settings.lightsMode = m
+            scenes.forEach { $0.setLights(m) }
+            ud.removeObject(forKey: "lightsBeforeEvent")
+        }
+        guard let ev else { return }
+        if !WeatherService.shared.isFollowing, let w = ev.weathers {
+            ud.set(settings.weathers.map(\.rawValue), forKey: "weathersBeforeEvent")
             setWeathers(w)
         }
         if ev == .christmas && settings.lightsMode == .off {
-            if ud.object(forKey: "lightsBeforeEvent") == nil { ud.set(settings.lightsMode.rawValue, forKey: "lightsBeforeEvent") }
+            ud.set(settings.lightsMode.rawValue, forKey: "lightsBeforeEvent")
             settings.lightsMode = .twinkle
             scenes.forEach { $0.setLights(.twinkle) }
         }
         if settings.themeWallpaper, let wp = ev.wallpaper { setWallpaper(wp) }
     }
 
-    @objc private func pickEvent(_ sender: NSMenuItem) {
+    @objc func pickEvent(_ sender: NSMenuItem) {
         settings.eventChoice = sender.representedObject as? String ?? "auto"
         applyEvent(settings.activeEvent)
         UserDefaults.standard.set(settings.activeEvent?.rawValue ?? "", forKey: "lastEvent")
@@ -679,7 +833,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggleScenery(_ sender: NSMenuItem) {
+    @objc func toggleScenery(_ sender: NSMenuItem) {
         let sc = Scenery.allCases[sender.tag]
         var set = settings.scenery
         if set.contains(sc) { set.remove(sc) } else { set.insert(sc) }
@@ -688,31 +842,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if sc == .river { applyDecor() }
     }
 
-    @objc private func toggleUIPerches() {
-        if UIPerches.allowed { UIPerches.wanted = false; return }
+    @objc func toggleUIPerches() {
+        if UIPerches.wanted { UIPerches.wanted = false; return }
         UIPerches.wanted = true
         if !UIPerches.requestAccess() {
             let a = NSAlert()
             a.messageText = "Let SnowDesk see buttons and rows"
-            a.informativeText = "To perch on buttons, rows, toolbars and dividers inside your apps, SnowDesk needs Accessibility access. It only reads where things are on screen, never their contents, and never clicks or types.\n\nTurn on SnowDesk in System Settings › Privacy & Security › Accessibility. Birds and bats start using it within a few seconds."
+            a.informativeText = "To perch on buttons, rows, toolbars and dividers inside your apps, SnowDesk needs Accessibility access. It only reads where things are on screen, never their contents, and never clicks or types.\n\nTurn on SnowDesk in System Settings › Privacy & Security › Accessibility. Cats, birds, bats and snow can use exposed tabs and controls within a few seconds."
             a.addButton(withTitle: "OK")
             NSApp.activate(ignoringOtherApps: true)
             a.runModal()
         }
     }
 
-    @objc private func sendSkier() { primary?.sendRider(.skier) }
-    @objc private func sendSledder() { primary?.sendRider(.sledder) }
+    @objc func sendSkater() { primary?.sendRider(.skater) }
+    @objc func sendSkier() { primary?.sendRider(.skier) }
+    @objc func sendSledder() { primary?.sendRider(.sledder) }
 
-    @objc private func buildSnowman(_ sender: NSMenuItem) {
+    @objc func buildSnowman(_ sender: NSMenuItem) {
         guard let sc = primary else { return }
         let style = SnowmanStyle(rawValue: sender.tag) ?? SnowmanStyle.allCases.randomElement()!
         sc.snowmen.build(style, in: sc)
     }
 
-    @objc private func knockSnowmen() { scenes.forEach { $0.snowmen.knockAll(in: $0) } }
+    @objc func knockSnowmen() { scenes.forEach { $0.snowmen.knockAll(in: $0) } }
 
-    @objc private func followCity() {
+    @objc func followCity() {
         let alert = NSAlert()
         alert.messageText = "Follow the weather in your city"
         alert.informativeText = "SnowDesk checks the forecast every 30 minutes using Open-Meteo (free, no account). Only the city you type is sent."
@@ -737,56 +892,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func stopFollowing() { WeatherService.shared.stop() }
+    @objc func stopFollowing() { WeatherService.shared.stop() }
 
-    @objc private func setIntensity(_ sender: NSMenuItem) {
+    @objc func setIntensity(_ sender: NSMenuItem) {
         guard let level = Intensity(rawValue: sender.tag) else { return }
         settings.intensity = level
         scenes.forEach { $0.targetFlakes = level.flakeCount }
     }
 
-    @objc private func callSanta() { primary?.callSanta() }
-    @objc private func bury() { scenes.forEach { $0.buryDesktop() } }
-    @objc private func plough() { scenes.forEach { $0.sendPlough() } }
+    @objc func callSanta() { primary?.callSanta() }
+    @objc func bury() { scenes.forEach { $0.buryDesktop() } }
+    @objc func plough() { scenes.forEach { $0.sendPlough() } }
     /// Freeze or thaw every display together.
-    @objc private func freeze() {
+    @objc func freeze() {
         let freezeNow = !(primary?.isFrozen ?? false)
         scenes.forEach { if $0.isFrozen != freezeNow { $0.toggleFrost() } }
     }
-    @objc private func globe() { scenes.forEach { $0.snowGlobe() } }
-    @objc private func clearSnow() { scenes.forEach { $0.clearAllSnow() } }
+    @objc func globe() { scenes.forEach { $0.snowGlobe() } }
+    @objc func clearSnow() { scenes.forEach { $0.clearAllSnow() } }
 
-    @objc private func toggleFire() {
+    @objc func toggleFire() {
         settings.fireplace.toggle()
         applyDecor()
     }
 
-    @objc private func setTrees(_ sender: NSMenuItem) {
+    @objc func setTrees(_ sender: NSMenuItem) {
         settings.treeStyle = sender.tag
         applyDecor()
     }
 
-    @objc private func setLights(_ sender: NSMenuItem) {
+    @objc func setLights(_ sender: NSMenuItem) {
         guard let m = LightsMode(rawValue: sender.tag) else { return }
         UserDefaults.standard.removeObject(forKey: "lightsBeforeEvent")
         settings.lightsMode = m
         scenes.forEach { $0.setLights(m) }
     }
 
-    @objc private func toggleRoom() { room.isShown ? room.hide() : room.show() }
-    @objc private func decorate() { room.startDecorating() }
-    @objc private func pickRoom(_ sender: NSMenuItem) {
+    @objc func toggleRoom() { room.isShown ? room.hide() : room.show() }
+    @objc func decorate() { room.startDecorating() }
+    @objc func pickRoom(_ sender: NSMenuItem) {
         room.setTheme(sender.tag)
         if !room.isShown { room.show() }
     }
 
-    @objc private func pickWallpaper(_ sender: NSMenuItem) { setWallpaper(sender.tag) }
+    @objc func pickWallpaper(_ sender: NSMenuItem) { setWallpaper(sender.tag) }
 
     private func setWallpaper(_ index: Int) {
         // The cozy room is drawn over the wallpaper, so it would hide the new one.
         if room.isShown { room.hide() }
         Wallpapers.apply(index) { error in
-            guard let error else { return }
+            guard let error else {
+                UserDefaults.standard.set(Wallpapers.names[index], forKey:"lastWallpaper")
+                return
+            }
             let a = NSAlert()
             a.messageText = "Couldn't set the wallpaper"
             a.informativeText = error.localizedDescription
@@ -794,18 +952,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func pickDisplay(_ sender: NSMenuItem) {
+    @objc func pickDisplay(_ sender: NSMenuItem) {
         settings.displayID = (sender.representedObject as? NSNumber)?.uint32Value ?? 0
         screensChanged()
     }
 
-    @objc private func toggleSounds() {
+    @objc func toggleSounds() {
         settings.sounds.toggle()
         Sound.shared.soundsChanged()
     }
-    @objc private func toggleSantaVisits() { settings.santaVisits.toggle() }
+    @objc func toggleSantaVisits() { settings.santaVisits.toggle() }
 
-    @objc private func toggleLogin() {
+    @objc func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()

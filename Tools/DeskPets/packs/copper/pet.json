@@ -1,0 +1,14 @@
+{
+  "displayName": "Copper",
+  "height": 1.0,
+  "facing": "+x",
+  "clips": {
+    "idle": "idle",
+    "walk": "walk",
+    "run": "walk",
+    "sit": "sit",
+    "sleep": "sleep",
+    "jump": "jump",
+    "hop": "jump"
+  }
+}

@@ -16,11 +16,16 @@ enum Wallpapers {
         return base.appendingPathComponent("SnowDesk/Wallpapers", isDirectory: true)
     }
 
+    private static let queue = DispatchQueue(label: "SnowDesk.wallpapers", qos: .userInitiated)
+    private static var latest = UUID()
+
     static func apply(_ index: Int, completion: @escaping (Error?) -> Void) {
+        let request = UUID()
+        latest = request
         let targets = Displays.active.map { s in
             (s, Int(s.frame.width * s.backingScaleFactor), Int(s.frame.height * s.backingScaleFactor))
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        queue.async {
             var results: [(NSScreen, URL)] = []
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -32,15 +37,19 @@ enum Wallpapers {
                             throw NSError(domain: "SnowDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't draw the wallpaper."])
                         }
                         CGImageDestinationAddImage(dest, img, nil)
-                        CGImageDestinationFinalize(dest)
+                        guard CGImageDestinationFinalize(dest) else {
+                            try? FileManager.default.removeItem(at: url)
+                            throw CocoaError(.fileWriteUnknown)
+                        }
                     }
                     results.append((screen, url))
                 }
             } catch {
-                DispatchQueue.main.async { completion(error) }
+                DispatchQueue.main.async { if latest == request { completion(error) } }
                 return
             }
             DispatchQueue.main.async {
+                guard latest == request else { return }
                 do {
                     for (screen, url) in results {
                         try NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: [:])
